@@ -37,9 +37,9 @@ function partitionOf(vm: VMInfo): 'SPOT' | 'STANDARD' {
 }
 
 const VM_STATE_COLORS: Record<MarkerState, string> = {
-  idle: '#999',
-  provisioning: '#F8981D',
-  failed: '#f47065',
+  idle: '#9aa0a6',
+  provisioning: '#FDD663',
+  failed: '#F28B82',
   active: 'var(--accent-soft)',
   done: 'var(--accent-soft)',
 }
@@ -80,8 +80,8 @@ export default function ZoneMarker({ position, label, subtitle, subtitleHref, st
             <b>{label}</b>
             {subtitle && !vms?.length && (
               subtitleHref
-                ? <a href={subtitleHref} target="_blank" rel="noopener" style={{ display: 'block', fontSize: '0.75em', color: '#708090', textDecoration: 'none', marginTop: 1 }}>{subtitle}</a>
-                : <span style={{ display: 'block', fontSize: '0.75em', color: '#708090', marginTop: 1 }}>{subtitle}</span>
+                ? <a href={subtitleHref} target="_blank" rel="noopener" style={{ display: 'block', fontSize: '0.75em', color: '#9aa0a6', textDecoration: 'none', marginTop: 1 }}>{subtitle}</a>
+                : <span style={{ display: 'block', fontSize: '0.75em', color: '#9aa0a6', marginTop: 1 }}>{subtitle}</span>
             )}
           </div>
         </div>

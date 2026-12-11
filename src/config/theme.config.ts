@@ -1,4 +1,4 @@
 export const theme = {
-  accent: '#B31B1B',
+  accent: '#1A73E8',
   mode: 'light' as const,
 }

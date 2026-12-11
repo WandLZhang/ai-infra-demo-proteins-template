@@ -61,6 +61,30 @@ test('all 15 hpc-protein-demo slides render cleanly with zero popover overflow a
   await expect(page.locator('[data-info-popover="open"]')).toContainText('Research Computing at Cornell')
   await assertNoPopoverOverflow(page, 'home')
 
+  // Verify Summit Google theme and UMiami-scaled home terminal with zero overlap against (i) popover & ladder
+  await page.waitForTimeout(350)
+  const homeStyle = await page.evaluate(() => {
+    const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()
+    const term = document.querySelector('.terminal-box') as HTMLElement
+    const cs = getComputedStyle(term)
+    const tr = term.getBoundingClientRect()
+    const popover = document.querySelector('[data-info-popover="open"]') as HTMLElement
+    const pr = popover.getBoundingClientRect()
+    return {
+      accent,
+      bg: cs.backgroundColor,
+      fontSize: parseFloat(cs.fontSize),
+      width: tr.width,
+      right: tr.right,
+      popoverLeft: pr.left,
+    }
+  })
+  expect(homeStyle.accent.toLowerCase()).toBe('#1a73e8')
+  expect(homeStyle.bg).toBe('rgb(32, 33, 36)')
+  expect(homeStyle.fontSize).toBeGreaterThanOrEqual(18)
+  expect(homeStyle.width).toBeGreaterThanOrEqual(480)
+  expect(homeStyle.right).toBeLessThanOrEqual(homeStyle.popoverLeft - 8)
+
   // Check GPU side-ladder labels carry no hardcoded A100 string
   const ladderText = await page.locator('.sideLadderWrapper').innerText()
   expect(ladderText).toContain('AF2 · GPU')

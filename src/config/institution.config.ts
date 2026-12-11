@@ -21,6 +21,7 @@ export const config = {
     cameraLatLng: { lat: 42.4186, lng: -76.3857 },
     // Map zoom on the home slide: 12 frames a city, 15 frames one campus.
     zoom: 12,
+    homeTextScale: 1.75,
     // Text on the home marker. Empty shows shortName in capitals.
     markerLabel: '',
     loginNode: 'cbsulogin',

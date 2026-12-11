@@ -60,9 +60,9 @@ const US_MULTIREGION_PATH: google.maps.LatLngLiteral[] = [
 const US_MULTIREGION_POLYGON_OPTIONS: google.maps.PolygonOptions = {
   paths: US_MULTIREGION_PATH,
   fillColor: theme.accent,
-  fillOpacity: 0.05,
+  fillOpacity: 0.06,
   strokeColor: theme.accent,
-  strokeOpacity: 0.25,
+  strokeOpacity: 0.6,
   strokeWeight: 1.2,
   clickable: false,
   zIndex: 1,
@@ -213,15 +213,15 @@ const mapOptions: google.maps.MapOptions = {
   mapTypeControl: false,
   streetViewControl: false,
   fullscreenControl: false,
-  backgroundColor: '#F7F7F7',
+  backgroundColor: '#f8f9fa',
 }
 
 // Style applied to the USA country feature when highlightUS is true.
 const US_FEATURE_STYLE: google.maps.FeatureStyleOptions = {
   fillColor: theme.accent,
-  fillOpacity: 0.05,
+  fillOpacity: 0.06,
   strokeColor: theme.accent,
-  strokeOpacity: 0.25,
+  strokeOpacity: 0.6,
   strokeWeight: 1.2,
 }
 
@@ -314,7 +314,7 @@ export default function InfraMap({ lanes, zoneStates, vmStates, onZoneClick, cen
     let t = 0
     const interval = setInterval(() => {
       t += 0.08
-      const opacity = 0.5 + 0.4 * Math.sin(t)
+      const opacity = 0.6 + 0.3 * Math.sin(t)
       polylines.forEach(p => p.setOptions({ icons: dashes(opacity) }))
     }, 50)
 
@@ -330,9 +330,9 @@ export default function InfraMap({ lanes, zoneStates, vmStates, onZoneClick, cen
     const US_GEOJSON_URL = 'https://cdn.jsdelivr.net/gh/glynnbird/countriesgeojson@master/united%20states%20of%20america.geojson'
     const DATA_STYLE: google.maps.Data.StyleOptions = {
       fillColor: theme.accent,
-      fillOpacity: 0.05,
+      fillOpacity: 0.06,
       strokeColor: theme.accent,
-      strokeOpacity: 0.25,
+      strokeOpacity: 0.6,
       strokeWeight: 1.2,
       clickable: false,
       zIndex: 1,

@@ -356,6 +356,34 @@ export default function App() {
     }
   }, [])
 
+  // Align the home terminal horizontally with the home marker box (or 30vw offline fallback) and cap its width
+  // short of both the side ladder and the open (i) popover so larger home scaling stays clear on laptop screens.
+  const [homeTermGeom, setHomeTermGeom] = useState<{ left: number; maxWidth: number } | null>(null)
+  useEffect(() => {
+    if (phase !== 'home') return
+    const measure = () => {
+      const markerBox = document.querySelector('[data-marker="home"] .marker-text-box')
+      const rightObstacles = [
+        ...document.querySelectorAll('.sideLadderItem'),
+        ...document.querySelectorAll('[data-info-popover="open"]'),
+      ]
+      if (rightObstacles.length === 0) return
+      const left = markerBox
+        ? Math.round(markerBox.getBoundingClientRect().left)
+        : Math.round(window.innerWidth * 0.30)
+      const rightEdge = Math.min(...rightObstacles.map(el => el.getBoundingClientRect().left))
+      const maxWidth = Math.max(240, Math.round(rightEdge - 16 - left))
+      setHomeTermGeom(prev => prev && prev.left === left && prev.maxWidth === maxWidth ? prev : { left, maxWidth })
+    }
+    measure()
+    const id = setInterval(measure, 250)
+    window.addEventListener('resize', measure)
+    return () => {
+      clearInterval(id)
+      window.removeEventListener('resize', measure)
+    }
+  }, [phase, infoOpen])
+
   // While the home slide waits for Enter, keep the state server warm: a call on load, then one every
   // 5 minutes, inside Cloud Run's 15-minute idle window. Failures only warn; the submit still works.
   useEffect(() => {
@@ -500,9 +528,11 @@ export default function App() {
   }, [phase, handleSubmit, lanes, wizardOpen])
 
   const isRunning = phase === 'dispatching' || phase === 'running'
+  const isHome = phase === 'home'
+  const homeTextScale = (config.home as { homeTextScale?: number }).homeTextScale ?? 1.75
 
   return (
-    <div style={{ width: '100vw', height: '100vh', background: '#171717', overflow: 'hidden', position: 'relative' }}>
+    <div style={{ width: '100vw', height: '100vh', background: '#202124', overflow: 'hidden', position: 'relative' }}>
       {/* Fullscreen map — zoom driven by phase */}
       <InfraMap
         lanes={lanes}
@@ -519,8 +549,8 @@ export default function App() {
         showHyperdiskHub={showHyperdiskHub}
         showPartitionChips={showPartitionChips}
         showSliceViz={showSliceViz}
-        showMemberSites={phase === 'home'}
-        homeLabelScale={phase === 'home' ? ((config.home as any).homeTextScale ?? 1) : 1.12}
+        showMemberSites={isHome}
+        homeLabelScale={isHome ? homeTextScale : 1.12}
         siteLabelScale={1.35}
         regionLabelScale={1.2}
       />
@@ -530,17 +560,17 @@ export default function App() {
         // On the models slides the protein column fills the right --results-w, so the badge moves left of it.
         position: 'fixed', bottom: 15, right: isModels ? 'calc(var(--results-w) + 15px)' : 15, zIndex: 25,
         display: 'flex', alignItems: 'center', gap: 6,
-        background: 'rgba(20,20,30,0.7)', backdropFilter: 'blur(8px)',
-        border: `1px solid ${tpuStatus?.status === 'ready' ? 'rgba(110,180,63,0.3)' : 'rgba(248,152,29,0.3)'}`,
-        borderRadius: 4, padding: '5px 10px',
-        fontFamily: "freight-sans-pro, sans-serif", fontSize: 11, color: '#aaa',
+        background: 'rgba(255,255,255,0.97)', border: '1px solid #dadce0',
+        boxShadow: '0 1px 2px rgba(60,64,67,0.3), 0 1px 3px 1px rgba(60,64,67,0.15)',
+        borderRadius: 16, padding: '5px 12px',
+        fontFamily: 'var(--font-display)', fontSize: 12, fontWeight: 500, color: '#3c4043',
       }}>
         <div style={{
           width: 7, height: 7, borderRadius: '50%',
-          background: tpuStatus?.status === 'ready' ? '#6EB43F' : tpuStatus?.status === 'loading' ? '#F8981D' : '#EF4035',
-          boxShadow: tpuStatus?.status === 'ready' ? '0 0 6px #6EB43F' : 'none',
+          background: tpuStatus?.status === 'ready' ? '#34A853' : tpuStatus?.status === 'loading' ? '#FBBC04' : '#EA4335',
+          boxShadow: tpuStatus?.status === 'ready' ? '0 0 6px #34A853' : 'none',
         }} />
-        <span style={{ color: tpuStatus?.status === 'ready' ? '#6EB43F' : tpuStatus?.status === 'loading' ? '#F8981D' : '#EF4035' }}>
+        <span style={{ color: '#3c4043' }}>
           TPU XLA {tpuStatus?.status === 'ready' ? 'Ready' : tpuStatus?.status === 'loading' ? 'Loading' : 'Offline'}
         </span>
       </div>
@@ -549,7 +579,8 @@ export default function App() {
       <div style={{ position: 'fixed', top: 15, left: 15, zIndex: 25 }}>
         <button
           onClick={() => setProteinMenuOpen(!proteinMenuOpen)}
-          style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#222', padding: 8 }}
+          onMouseDown={e => e.preventDefault()}
+          style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#202124', padding: 8 }}
         >
           <span className="material-icons" style={{ fontSize: 28 }}>menu</span>
         </button>
@@ -561,20 +592,20 @@ export default function App() {
       )}
       <div style={{
         position: 'fixed', top: 60, left: 15, zIndex: 30, width: 300,
-        background: 'rgba(20,20,30,0.75)', backdropFilter: 'blur(16px) saturate(180%)',
-        border: '1px solid rgba(255,255,255,0.08)', borderRadius: 4,
-        boxShadow: '0 8px 32px rgba(0,0,0,0.6)',
+        background: 'rgba(255,255,255,0.98)',
+        border: '1px solid #dadce0', borderRadius: 12,
+        boxShadow: '0 1px 3px rgba(60,64,67,0.3), 0 4px 8px 3px rgba(60,64,67,0.15)',
         transform: proteinMenuOpen ? 'scale(1) translateY(0)' : 'scale(0.95) translateY(-10px)',
         opacity: proteinMenuOpen ? 1 : 0,
         pointerEvents: proteinMenuOpen ? 'auto' as const : 'none' as const,
         transition: 'all 0.25s cubic-bezier(0.16, 1, 0.3, 1)',
         transformOrigin: 'top left', overflow: 'hidden',
       }}>
-        <div style={{ padding: '16px 20px 12px', borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
-          <div style={{ fontFamily: "freight-sans-pro, sans-serif", fontSize: 13, fontWeight: 600, color: theme.accent, letterSpacing: '0.08em', textTransform: 'uppercase' as const }}>
+        <div style={{ padding: '16px 20px 12px', borderBottom: '1px solid #e8eaed' }}>
+          <div style={{ fontFamily: 'var(--font-display)', fontSize: 13, fontWeight: 600, color: theme.accent, letterSpacing: '0.08em', textTransform: 'uppercase' as const }}>
             Protein Structure Prediction
           </div>
-          <div style={{ fontFamily: "freight-sans-pro, sans-serif", fontSize: 10, color: '#708090', marginTop: 3 }}>{config.institution.menuSubtitle}</div>
+          <div style={{ fontFamily: 'var(--font-display)', fontSize: 10, color: '#5f6368', marginTop: 3 }}>{config.institution.menuSubtitle}</div>
         </div>
         <div style={{ maxHeight: 320, overflowY: 'auto' }}>
           {PROTEINS.map(p => (
@@ -582,16 +613,16 @@ export default function App() {
               style={{
                 display: 'block', width: '100%', textAlign: 'left', padding: '9px 20px', border: 'none', cursor: 'pointer',
                 background: currentProtein.id === p.id ? accentAlpha(0.08) : 'transparent',
-                color: currentProtein.id === p.id ? theme.accent : '#999',
-                fontFamily: "freight-sans-pro, sans-serif", fontSize: 12,
+                color: currentProtein.id === p.id ? theme.accent : '#3c4043',
+                fontFamily: 'var(--font-display)', fontSize: 12,
                 borderLeft: currentProtein.id === p.id ? `2px solid ${theme.accent}` : '2px solid transparent',
                 transition: 'all 0.12s ease',
               }}
-              onMouseEnter={e => { if (currentProtein.id !== p.id) (e.currentTarget as HTMLElement).style.background = 'rgba(255,255,255,0.04)' }}
+              onMouseEnter={e => { if (currentProtein.id !== p.id) (e.currentTarget as HTMLElement).style.background = 'rgba(60,64,67,0.06)' }}
               onMouseLeave={e => { if (currentProtein.id !== p.id) (e.currentTarget as HTMLElement).style.background = 'transparent' }}
             >
               <div style={{ fontWeight: 500 }}>{p.name}</div>
-              <div style={{ fontSize: 9, color: '#708090', marginTop: 2 }}>{p.residueCount} aa · {p.uniprotId}</div>
+              <div style={{ fontSize: 9, color: '#5f6368', marginTop: 2 }}>{p.residueCount} aa · {p.uniprotId}</div>
             </button>
           ))}
         </div>
@@ -600,48 +631,53 @@ export default function App() {
       {/* Terminal — top edge anchored, auto-scrolls to bottom as new lines append */}
       <div ref={terminalRef} className="terminal-box" style={{
         position: 'fixed',
-        // Home: original small centered box (42vh top + 25vh tall → 33vh bottom).
-        // Non-home: spans from below hamburger to just above location-paper (~12vw + buffer).
-        top:    phase === 'home' ? '42vh' : '75px',
+        // Home: UMiami-sized box sitting cleanly below home marker and above location-paper.
+        // Non-home: spans from below hamburger to above location-paper (12vw + buffer).
+        top:    isHome ? '47vh' : '75px',
         // Off home the box grows with its lines up to the location paper, so an empty black block doesn't cover
         // the map in a split-view window.
-        bottom: phase === 'home' ? '33vh' : 'auto',
-        maxHeight: phase === 'home' ? undefined : 'calc(100vh - 75px - 12vw - 12px)',
+        bottom: isHome ? '28vh' : 'auto',
+        maxHeight: isHome ? undefined : 'calc(100vh - 75px - 12vw - 12px)',
         // The models slides are about the results, and the open panel sits where the terminal would show through.
         opacity: isModels && !iapExpired ? 0 : 1,
         pointerEvents: isModels && !iapExpired ? 'none' : 'auto',
-        fontSize: phase === 'home' ? undefined : '1.38vmin',
-        // Tighter when anchored so more map is visible. Width animates in Phase 2.
-        width:  phase === 'home' ? '30vw' : 'clamp(240px, 25vw, 415px)',
-        // Always anchored at left: 1vw. Centered on home via transform alone (no jiggle).
-        // translateX(34vw) puts left edge at 35vw = (100-30)/2, centering the 30vw home box.
+        fontSize: isHome ? `calc(1.2vmin * ${homeTextScale})` : '1.38vmin',
+        // Home aligns left with the home marker and grows to fit 50ch while staying clear of the side ladder and (i) panel.
+        width: isHome
+          ? (homeTermGeom ? `min(calc(50ch + 26px), ${homeTermGeom.maxWidth}px)` : '30vw')
+          : 'clamp(240px, 25vw, 415px)',
+        // Always anchored at left: 1vw; positioned via transform alone (no layout jiggle).
         left: '1vw',
-        transform: phase === 'home' ? 'translateX(34vw)' : 'translateX(0)',
-        // Two-phase: slide horizontally first (0-0.35s), THEN resize (0.35-0.70s) vertically + horizontally.
-        transition:
-          'transform 0.35s cubic-bezier(0.4, 0, 0.2, 1),' +
-          ' top 0.35s cubic-bezier(0.4, 0, 0.2, 1) 0.35s,' +
-          ' bottom 0.35s cubic-bezier(0.4, 0, 0.2, 1) 0.35s,' +
-          ' width 0.35s cubic-bezier(0.4, 0, 0.2, 1) 0.35s,' +
-          ' opacity 0.3s ease',
+        transform: isHome
+          ? (homeTermGeom ? `translateX(calc(${homeTermGeom.left}px - 1vw))` : 'translateX(34vw)')
+          : 'translateX(0)',
+        // On home, respond immediately to viewport or popover changes; off home keep the two-phase slide-then-resize.
+        transition: isHome
+          ? 'transform 0.2s ease, width 0.2s ease, opacity 0.3s ease'
+          : 'transform 0.35s cubic-bezier(0.4, 0, 0.2, 1),' +
+            ' top 0.35s cubic-bezier(0.4, 0, 0.2, 1) 0.35s,' +
+            ' bottom 0.35s cubic-bezier(0.4, 0, 0.2, 1) 0.35s,' +
+            ' width 0.35s cubic-bezier(0.4, 0, 0.2, 1) 0.35s,' +
+            ' font-size 0.35s cubic-bezier(0.4, 0, 0.2, 1) 0.35s,' +
+            ' opacity 0.3s ease',
         zIndex: 20,
       }}>
-        <div style={{ color: '#708090', fontSize: phase === 'home' ? '1vmin' : '1.15vmin' }}>Last login: {new Date().toLocaleString()} on tty1</div>
-        <div style={{ color: '#d3d3d3' }}>{`researcher@${config.home.loginNode}:~$ `}<span style={{ color: 'var(--accent-term)' }}>sbatch predict.sh \</span></div>
+        <div style={{ color: '#9aa0a6', fontSize: isHome ? `calc(1vmin * ${homeTextScale})` : '1.15vmin' }}>Last login: {new Date().toLocaleString()} on tty1</div>
+        <div style={{ color: '#e8eaed' }}>{`researcher@${config.home.loginNode}:~$ `}<span style={{ color: 'var(--accent-term)' }}>sbatch predict.sh \</span></div>
         <div style={{ color: 'var(--accent-term)' }}>  --model=all --target=both --protein={currentProtein.id} \</div>
         <div style={{ color: 'var(--accent-term)' }}>  --requeue --partition=tpu,gpu</div>
-        {phase === 'home' && submitError && !(iapExpired && submitError.includes(IAP_RELOAD_MESSAGE)) && (
-          <div className="terminal-line" style={{ marginTop: 6, color: '#EF4035' }}>{submitError}</div>
+        {isHome && submitError && !(iapExpired && submitError.includes(IAP_RELOAD_MESSAGE)) && (
+          <div className="terminal-line" style={{ marginTop: 6, color: '#EA4335' }}>{submitError}</div>
         )}
-        {phase === 'home' && (
-          <div style={{ marginTop: 6, color: '#708090', fontSize: '1.1vmin' }}>
+        {isHome && (
+          <div style={{ marginTop: 6, color: '#9aa0a6', fontSize: `calc(1.1vmin * ${homeTextScale})` }}>
             {submitError ? 'Press Enter to retry' : FOLLOW ? 'Waiting for a run from the workstation · Enter submits from here' : 'Press Enter to submit'}
           </div>
         )}
-        {phase !== 'home' && dispatchLines.length > 0 && (
+        {!isHome && dispatchLines.length > 0 && (
           <>
             {dispatchLines.map((line, i) => (
-              <div key={i} className="terminal-line" style={{ color: '#F8981D', marginTop: i === 0 ? 6 : 0 }}>{line}</div>
+              <div key={i} className="terminal-line" style={{ color: '#FDD663', marginTop: i === 0 ? 6 : 0 }}>{line}</div>
             ))}
           </>
         )}
@@ -663,7 +699,7 @@ export default function App() {
               padding: 0,
               border: 'none',
               background: 'none',
-              color: '#EF4035',
+              color: '#EA4335',
               font: 'inherit',
               textAlign: 'left',
               cursor: iapState === 'refreshing' ? 'wait' : 'pointer',
@@ -677,7 +713,7 @@ export default function App() {
                 : IAP_CLICK_TO_REFRESH_MESSAGE}
           </button>
         )}
-        {phase === 'done' && lineQueue.current.length === 0 && <div className="terminal-line" style={{ color: '#d3d3d3' }}>{`researcher@${config.home.loginNode}:~$ ▌`}</div>}
+        {phase === 'done' && lineQueue.current.length === 0 && <div className="terminal-line" style={{ color: '#e8eaed' }}>{`researcher@${config.home.loginNode}:~$ ▌`}</div>}
       </div>
 
       {/* Side ladder — always visible, fills with values as backends complete */}
@@ -691,7 +727,7 @@ export default function App() {
           {phase === 'home' ? config.institution.fullName.toUpperCase() : (selectedZone?.label || `${config.institution.shortName.toUpperCase()} — MULTI-REGION BURST`)}
         </div>
         <div className="location-paper-name">
-          {phase === 'home' ? config.home.buildingName : currentProtein.name.toUpperCase()}
+          {phase === 'home' ? config.home.buildingName : currentProtein.name}
         </div>
         <div className="location-paper-coords" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           {phase === 'home'

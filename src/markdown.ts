@@ -5,9 +5,9 @@
 // *italic*, `code`. Code lines ending in "# NEW" or "# CHANGED" get the accent color. Lines starting
 // with ">" are presenter notes and don't render.
 const UL = '<ul style="margin: 8px 0; padding-left: 18px; list-style-type: none;">'
-const LI = 'margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #2a2a2a;'
-const LI_LAST = 'margin-bottom: 0; padding-left: 12px; border-left: 2px solid #2a2a2a;'
-const PRE = '<pre style="background: #0a0a0a; border: 1px solid #2a2a2a; padding: 12px; margin: 10px 0; overflow-x: auto; font-size: 11px; line-height: 1.45; color: #eee;">'
+const LI = 'margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;'
+const LI_LAST = 'margin-bottom: 0; padding-left: 12px; border-left: 2px solid #dadce0;'
+const PRE = '<pre style="background: #202124; border: 1px solid #3c4043; border-radius: 6px; padding: 12px; margin: 10px 0; overflow-x: auto; font-family: var(--font-mono); font-size: 11px; line-height: 1.45; color: #e8eaed;">'
 
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
