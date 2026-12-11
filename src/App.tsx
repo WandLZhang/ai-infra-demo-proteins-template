@@ -19,6 +19,7 @@ import {
 } from './iapSession'
 import { theme, accentAlpha, useConfig } from './config'
 import SetupWizard from './components/SetupWizard'
+import { STORY_NODES_FOR_BACKEND, consoleUrlForEvent, nodeLabel, showNodeNames } from './storyNodes'
 
 const PROTEINS: Protein[] = [
   { id: 'brca1', name: 'BRCA1 BRCT', sequence: 'NAMEESVSREKPELTASTERVNKRMS...', uniprotId: 'P38398', description: 'Breast cancer tumor suppressor — DNA repair', residueCount: 260 },
@@ -52,14 +53,6 @@ function initLaneStatus(backendId: BackendId): LaneStatus {
   const b = BACKENDS.find(b => b.id === backendId)!
   return { backendId, state: 'idle', startedAt: null, completedAt: null, elapsedMs: 0, costAccumulated: 0, result: null, error: null, talkTrackSlide: b.talkTrackSlide, talkTrackLabel: b.talkTrackLabel }
 }
-
-// Slurm node names that aren't the name of the TPU behind them. slurmd on nih-v5e-1-south1a (a v5e-1 in
-// us-south1-a) registers as nihprotein-tpuv6eeast5a-0, and run_backend.sh reports SLURMD_NODENAME,
-// so the console link, the map marker and the terminal show the TPU's own name.
-const TPU_FOR_SLURM_NODE: Record<string, string> = { 'nihprotein-tpuv6eeast5a-0': 'nih-v5e-1-south1a' }
-const nodeLabel = (vm: string) => TPU_FOR_SLURM_NODE[vm] ?? vm
-const showNodeNames = (msg: string) =>
-  Object.entries(TPU_FOR_SLURM_NODE).reduce((m, [slurm, tpu]) => m.split(slurm).join(tpu), msg)
 
 // The terminal has to read in a split-view window, so each event gets one short line built from its own fields,
 // and the steps between allocation and the result get none. An event this doesn't know prints its message.
@@ -148,12 +141,7 @@ export default function App() {
   // True once this tab has submitted or attached to a run, so stepping back to home never re-submits.
   const everRan = useRef(false)
 
-  function consoleUrl(ev: { vm?: string | null, zone?: string, partition?: string, project?: string }): string {
-    if (!ev.vm || !ev.zone || !ev.project) return ''
-    if (ev.partition === 'tpu' || ev.partition === 'spot-tpu')
-      return `https://console.cloud.google.com/compute/tpus/details/${ev.zone}/${nodeLabel(ev.vm)}?project=${ev.project}`
-    return `https://console.cloud.google.com/compute/instancesDetail/zones/${ev.zone}/instances/${ev.vm}?project=${ev.project}`
-  }
+  const consoleUrl = consoleUrlForEvent
 
   const startPolling = useCallback(() => {
     if (pollRef.current) clearInterval(pollRef.current)
@@ -236,16 +224,33 @@ export default function App() {
               setZoneStates(prev => ({ ...prev, [region]: 'active' }))
               setVmStates(prev => ({ ...prev, [ev.vm!]: { name: nodeLabel(ev.vm!), zone: region, state: 'active', href: consoleUrl(ev), partition: ev.partition || prev[ev.vm!]?.partition } }))
             }
+            if (bid && STORY_NODES_FOR_BACKEND[bid]) {
+              for (const story of STORY_NODES_FOR_BACKEND[bid]!) {
+                setZoneStates(prev => ({ ...prev, [story.zone]: 'active' }))
+                setVmStates(prev => ({ ...prev, [story.key]: { name: story.name, zone: story.zone, state: 'active', href: story.href, partition: story.partition } }))
+              }
+            }
             break
           case 'done':
             if (ev.vm) {
               setVmStates(prev => prev[ev.vm!] ? { ...prev, [ev.vm!]: { ...prev[ev.vm!], state: 'done' } } : prev)
+            }
+            if (bid && STORY_NODES_FOR_BACKEND[bid]) {
+              for (const story of STORY_NODES_FOR_BACKEND[bid]!) {
+                setVmStates(prev => prev[story.key] ? { ...prev, [story.key]: { ...prev[story.key], state: 'done' } } : { ...prev, [story.key]: { name: story.name, zone: story.zone, state: 'done', href: story.href, partition: story.partition } })
+                setZoneStates(prev => ({ ...prev, [story.zone]: prev[story.zone] === 'active' ? 'active' : 'done' }))
+              }
             }
             break
           case 'failed':
             if (ev.vm) {
               setVmStates(prev => prev[ev.vm!] ? { ...prev, [ev.vm!]: { ...prev[ev.vm!], state: 'failed' } } : prev)
               setZoneStates(prev => ({ ...prev, [region]: prev[region] === 'active' || prev[region] === 'done' ? prev[region] : 'failed' }))
+            }
+            if (bid && STORY_NODES_FOR_BACKEND[bid]) {
+              for (const story of STORY_NODES_FOR_BACKEND[bid]!) {
+                setVmStates(prev => prev[story.key] ? { ...prev, [story.key]: { ...prev[story.key], state: 'failed' } } : prev)
+              }
             }
             break
           case 'spot_fail':
