@@ -1,6 +1,8 @@
 node_modules
+server/node_modules
 test-results
 playwright-report
+screenshots
 .git
 .env
 .env.*
@@ -8,9 +10,15 @@ playwright-report
 src
 public
 tests
-*.ts
-*.tsx
-package*.json
+scripts
+server/*.test.mjs
+/package.json
+/package-lock.json
+/index.html
 tsconfig.json
 vite.config.ts
 playwright.config.ts
+firebase.json
+nginx.conf
+talk_track.md
+README.md

@@ -9,6 +9,14 @@ import ProteinViewer from './components/ProteinViewer'
 import type { Protein, ModelId, BackendId, LaneStatus, PredictResponse } from './types'
 import { BACKENDS } from './backends'
 import { submitRun, pollStatus, pollEvents, listEventNames, pollTpuStatus, wakeStateServer, getManifest, type TpuStatus, type SlurmEvent } from './api'
+import {
+  IAP_CLICK_TO_REFRESH_MESSAGE,
+  IAP_REFRESHING_MESSAGE,
+  IAP_RELOAD_MESSAGE,
+  subscribeIapSessionState,
+  triggerManualIapRefresh,
+  type IapSessionState,
+} from './iapSession'
 import { theme, accentAlpha, useConfig } from './config'
 import SetupWizard from './components/SetupWizard'
 
@@ -45,10 +53,10 @@ function initLaneStatus(backendId: BackendId): LaneStatus {
   return { backendId, state: 'idle', startedAt: null, completedAt: null, elapsedMs: 0, costAccumulated: 0, result: null, error: null, talkTrackSlide: b.talkTrackSlide, talkTrackLabel: b.talkTrackLabel }
 }
 
-// Slurm node names that aren't the name of the TPU behind them. slurmd on nih-v5e-c1a (a v5e-4 in
-// us-central1-a) registers as nihprotein-tpuv6eeast5a-0, and run_backend.sh reports SLURMD_NODENAME,
+// Slurm node names that aren't the name of the TPU behind them. slurmd on nih-v5e-1-south1a (a v5e-1 in
+// us-south1-a) registers as nihprotein-tpuv6eeast5a-0, and run_backend.sh reports SLURMD_NODENAME,
 // so the console link, the map marker and the terminal show the TPU's own name.
-const TPU_FOR_SLURM_NODE: Record<string, string> = { 'nihprotein-tpuv6eeast5a-0': 'nih-v5e-c1a' }
+const TPU_FOR_SLURM_NODE: Record<string, string> = { 'nihprotein-tpuv6eeast5a-0': 'nih-v5e-1-south1a' }
 const nodeLabel = (vm: string) => TPU_FOR_SLURM_NODE[vm] ?? vm
 const showNodeNames = (msg: string) =>
   Object.entries(TPU_FOR_SLURM_NODE).reduce((m, [slurm, tpu]) => m.split(slurm).join(tpu), msg)
@@ -86,6 +94,8 @@ export default function App() {
   // Shown on the home terminal. The dispatch lines only render off home, so a failed submit
   // written there was invisible and the presenter saw nothing happen.
   const [submitError, setSubmitError] = useState<string | null>(null)
+  const [iapState, setIapState] = useState<IapSessionState>('ok')
+  const iapExpired = iapState !== 'ok'
   const [infoOpen, setInfoOpen] = useState(false)
   const lineQueue = useRef<import('./api').SlurmEvent[]>([])
   const dripRef = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -135,6 +145,8 @@ export default function App() {
   const terminalDone = useRef(false)
   // True while this tab's own submit is in flight, so the follower doesn't take the same run twice.
   const submitting = useRef(false)
+  // True once this tab has submitted or attached to a run, so stepping back to home never re-submits.
+  const everRan = useRef(false)
 
   function consoleUrl(ev: { vm?: string | null, zone?: string, partition?: string, project?: string }): string {
     if (!ev.vm || !ev.zone || !ev.project) return ''
@@ -330,7 +342,9 @@ export default function App() {
       .catch(err => console.warn('TPU status poll failed:', err))
     const tpuPoll = setInterval(refreshTpu, 10000)
     refreshTpu()
+    const unsubIap = subscribeIapSessionState(setIapState)
     return () => {
+      unsubIap()
       clearInterval(tpuPoll)
       if (pollRef.current) clearInterval(pollRef.current)
       if (dripRef.current) clearTimeout(dripRef.current)
@@ -351,12 +365,13 @@ export default function App() {
     if (terminalRef.current) {
       terminalRef.current.scrollTop = terminalRef.current.scrollHeight
     }
-  }, [dispatchLines])
+  }, [dispatchLines, iapExpired])
 
   // A run started elsewhere: fast-science's launch on the Cloud Workstation POSTs the same /api/submit that
   // Enter does. The page leaves home for running as if Enter had been pressed. `stale` holds the event names
   // listed before the new manifest appeared, which are the last run's.
   const followRun = useCallback((stale: string[], proteinId?: string) => {
+    everRan.current = true
     seenEvents.current = new Set(stale)
     const p = PROTEINS.find(x => x.id === proteinId)
     if (p) setCurrentProtein(p)
@@ -438,6 +453,7 @@ export default function App() {
         setZoneStates({})
         setVmStates({})
       }
+      everRan.current = true
       setPhase('running')
       startPolling()
     } catch (err) {
@@ -457,7 +473,7 @@ export default function App() {
         if (phase === 'home') {
           // Once this tab holds a run, in flight or finished, go back to it. Only a tab that never
           // attached to a run submits, and the server attaches that submit to a run already in flight.
-          const hasRun = Object.values(lanes).some(l => l.state !== 'idle')
+          const hasRun = everRan.current || Object.values(lanes).some(l => l.state !== 'idle')
           if (hasRun) setPhase('running')
           else handleSubmit()
         }
@@ -483,7 +499,26 @@ export default function App() {
   return (
     <div style={{ width: '100vw', height: '100vh', background: '#171717', overflow: 'hidden', position: 'relative' }}>
       {/* Fullscreen map — zoom driven by phase */}
-      <InfraMap lanes={lanes} zoneStates={zoneStates} vmStates={vmStates} onZoneClick={setSelectedZone} center={mapCenter} zoom={mapZoom} homePosition={config.home.markerLatLng} highlightUS={phase === 'catalog2' || phase === 'catalog3' || phase === 'catalog4'} showSpokes={phase === 'catalog2' || phase === 'catalog3' || phase === 'catalog4'} showHalos={phase === 'catalog3' || phase === 'catalog4'} mdLayer={mdLayer} showHyperdiskHub={showHyperdiskHub} showPartitionChips={showPartitionChips} showSliceViz={showSliceViz} showMemberSites={phase === 'home'} />
+      <InfraMap
+        lanes={lanes}
+        zoneStates={zoneStates}
+        vmStates={vmStates}
+        onZoneClick={setSelectedZone}
+        center={mapCenter}
+        zoom={mapZoom}
+        homePosition={config.home.markerLatLng}
+        highlightUS={phase === 'catalog2' || phase === 'catalog3' || phase === 'catalog4'}
+        showSpokes={phase === 'catalog2' || phase === 'catalog3' || phase === 'catalog4'}
+        showHalos={phase === 'catalog3' || phase === 'catalog4'}
+        mdLayer={mdLayer}
+        showHyperdiskHub={showHyperdiskHub}
+        showPartitionChips={showPartitionChips}
+        showSliceViz={showSliceViz}
+        showMemberSites={phase === 'home'}
+        homeLabelScale={phase === 'home' ? ((config.home as any).homeTextScale ?? 1) : 1.12}
+        siteLabelScale={1.35}
+        regionLabelScale={1.2}
+      />
 
       {/* Top-right: TPU status badge */}
       <div style={{
@@ -568,11 +603,11 @@ export default function App() {
         bottom: phase === 'home' ? '33vh' : 'auto',
         maxHeight: phase === 'home' ? undefined : 'calc(100vh - 75px - 12vw - 12px)',
         // The models slides are about the results, and the open panel sits where the terminal would show through.
-        opacity: isModels ? 0 : 1,
-        pointerEvents: isModels ? 'none' : 'auto',
+        opacity: isModels && !iapExpired ? 0 : 1,
+        pointerEvents: isModels && !iapExpired ? 'none' : 'auto',
+        fontSize: phase === 'home' ? undefined : '1.38vmin',
         // Tighter when anchored so more map is visible. Width animates in Phase 2.
-        // At least 200px, so lines wrap less in a split-view window.
-        width:  phase === 'home' ? '30vw' : 'clamp(200px, 22vw, 380px)',
+        width:  phase === 'home' ? '30vw' : 'clamp(240px, 25vw, 415px)',
         // Always anchored at left: 1vw. Centered on home via transform alone (no jiggle).
         // translateX(34vw) puts left edge at 35vw = (100-30)/2, centering the 30vw home box.
         left: '1vw',
@@ -586,11 +621,11 @@ export default function App() {
           ' opacity 0.3s ease',
         zIndex: 20,
       }}>
-        <div style={{ color: '#708090', fontSize: '1vmin' }}>Last login: {new Date().toLocaleString()} on tty1</div>
+        <div style={{ color: '#708090', fontSize: phase === 'home' ? '1vmin' : '1.15vmin' }}>Last login: {new Date().toLocaleString()} on tty1</div>
         <div style={{ color: '#d3d3d3' }}>{`researcher@${config.home.loginNode}:~$ `}<span style={{ color: 'var(--accent-term)' }}>sbatch predict.sh \</span></div>
         <div style={{ color: 'var(--accent-term)' }}>  --model=all --target=both --protein={currentProtein.id} \</div>
         <div style={{ color: 'var(--accent-term)' }}>  --requeue --partition=tpu,gpu</div>
-        {phase === 'home' && submitError && (
+        {phase === 'home' && submitError && !(iapExpired && submitError.includes(IAP_RELOAD_MESSAGE)) && (
           <div className="terminal-line" style={{ marginTop: 6, color: '#EF4035' }}>{submitError}</div>
         )}
         {phase === 'home' && (
@@ -604,6 +639,38 @@ export default function App() {
               <div key={i} className="terminal-line" style={{ color: '#F8981D', marginTop: i === 0 ? 6 : 0 }}>{line}</div>
             ))}
           </>
+        )}
+        {iapExpired && (
+          <button
+            type="button"
+            className="terminal-line iap-session-expired"
+            onClick={(e) => {
+              e.stopPropagation()
+              triggerManualIapRefresh().then(ok => {
+                if (ok) {
+                  pollTpuStatus().then(s => { if (s) setTpuStatus(s) }).catch(() => {})
+                }
+              })
+            }}
+            style={{
+              display: 'block',
+              marginTop: 6,
+              padding: 0,
+              border: 'none',
+              background: 'none',
+              color: '#EF4035',
+              font: 'inherit',
+              textAlign: 'left',
+              cursor: iapState === 'refreshing' ? 'wait' : 'pointer',
+              textDecoration: iapState === 'refreshing' ? 'none' : 'underline',
+            }}
+          >
+            {iapState === 'refreshing'
+              ? IAP_REFRESHING_MESSAGE
+              : iapState === 'refresh-failed'
+                ? IAP_RELOAD_MESSAGE
+                : IAP_CLICK_TO_REFRESH_MESSAGE}
+          </button>
         )}
         {phase === 'done' && lineQueue.current.length === 0 && <div className="terminal-line" style={{ color: '#d3d3d3' }}>{`researcher@${config.home.loginNode}:~$ ▌`}</div>}
       </div>

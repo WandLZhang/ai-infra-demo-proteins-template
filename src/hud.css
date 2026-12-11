@@ -2,9 +2,9 @@
    results read from the back of the room; the info panel and the TPU badge sit beside it. */
 :root {
   --results-w: clamp(320px, 40vw, 640px);
-  /* The pd1, img and md overlays center in the gap between the terminal (22vw) and the slide panel (34vw)
+  /* The pd1, img and md overlays center in the gap between the terminal (25vw) and the slide panel (34vw)
      instead of on the screen, so at laptop widths the panel doesn't cover their right end. */
-  --overlay-shift: calc((clamp(280px, 34vw, 480px) - clamp(200px, 22vw, 380px) + 2px) / 2);
+  --overlay-shift: calc((clamp(280px, 34vw, 480px) - clamp(240px, 25vw, 415px) + 2px) / 2);
 }
 
 .pac-container {
@@ -259,9 +259,9 @@
   gap: 4px;
 }
 .md-doll-storage-hero {
-  font-family: 'BaronNeue-Regular', sans-serif;
-  font-size: 30px;
-  font-weight: 400;
+  font-family: 'Courier New', Courier, monospace;
+  font-size: 26px;
+  font-weight: 700;
   letter-spacing: 0.02em;
   color: #222;
   line-height: 1;
@@ -395,7 +395,7 @@
   font-size: 11px;
   color: #000;
   letter-spacing: 0.12em;
-  text-transform: uppercase;
+  text-transform: none;
   flex-shrink: 0;
 }
 .pd-stack-meta {
@@ -605,6 +605,39 @@
   color: #F8981D;
   background: none;
   padding: 0;
+}
+.info-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 10px 0 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: normal;
+}
+.info-table th {
+  text-align: left;
+  font-weight: 700;
+  color: var(--accent);
+  border-bottom: 1.5px solid var(--accent);
+  padding: 4px 12px 5px 0;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.info-table td {
+  border-bottom: 1px solid rgba(0,0,0,0.12);
+  padding: 5px 12px 5px 0;
+  vertical-align: top;
+  color: #222;
+}
+.info-table td:first-child {
+  font-weight: 700;
+  color: var(--accent);
+  white-space: nowrap;
+  padding-right: 14px;
+}
+.info-table tr:last-child td {
+  border-bottom: none;
 }
 
 .location-paper-cost {

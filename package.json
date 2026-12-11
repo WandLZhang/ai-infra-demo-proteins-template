@@ -8,7 +8,8 @@
     "dev": "vite --port=3000 --host=0.0.0.0",
     "lint": "tsc --noEmit",
     "preview": "vite preview",
-    "start": "node server.cjs",
+    "start": "node server.mjs",
+    "test:proxy": "node --test server/proxyRules.test.mjs server/server.test.mjs",
     "backend": "cd backend && ../.venv/bin/python -m uvicorn main:app --reload --port 8000",
     "backend:install": ".venv/bin/pip install -r backend/requirements.txt"
   },

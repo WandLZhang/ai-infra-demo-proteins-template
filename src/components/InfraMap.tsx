@@ -93,7 +93,7 @@ export const ZONE_LOCATIONS: ZoneInfo[] = [
   { id: 'us-west3',    lat: 40.7596, lng: -111.8868, label: 'us-west3',    backends: [] },
   { id: 'us-west4',    lat: 36.1674, lng: -115.1484, label: 'us-west4',    backends: [] },
   { id: 'us-central1', lat: 41.2588, lng:  -95.8519, label: 'us-central1', backends: ['af2-tpu', 'esmfold-tpu', 'boltz2-tpu', 'af2-gpu', 'esmfold-gpu', 'boltz2-gpu'] },
-  { id: 'us-south1',   lat: 32.7763, lng:  -96.7969, label: 'us-south1',   backends: [] },
+  { id: 'us-south1',   lat: 32.7763, lng:  -96.7969, label: 'us-south1',   backends: ['af2-tpu', 'esmfold-tpu', 'boltz2-tpu'] },
   { id: 'us-east1',    lat: 33.1960, lng:  -80.0131, label: 'us-east1',    backends: [] },
   { id: 'us-east4',    lat: 39.0298, lng:  -77.4744, label: 'us-east4',    backends: [] },
   { id: 'us-east5',    lat: 39.9623, lng:  -83.0007, label: 'us-east5',    backends: ['af2-tpu', 'esmfold-tpu', 'boltz2-tpu'] },
@@ -115,16 +115,81 @@ interface InfraMapProps {
   showPartitionChips?: boolean
   showSliceViz?: boolean
   showMemberSites?: boolean
+  homeLabelScale?: number
+  siteLabelScale?: number
+  regionLabelScale?: number
 }
 
-// A consortium member campus: a static dot and label, no spinner. The spinner stays reserved
-// for the home login node, the one site that actually submits the live run.
-function SiteMarker({ position, label, subtitle }: { position: google.maps.LatLngLiteral, label: string, subtitle?: string }) {
+// A consortium member campus: pin the dot directly to true ground lat/lng while offsetting only
+// the label box (with a thin leader line when offset vertically so tight urban campuses stay clear).
+function SiteMarker({
+  position,
+  label,
+  subtitle,
+  markerId,
+  labelOffsetX = 12,
+  labelOffsetY = 0,
+  labelScale,
+}: {
+  position: google.maps.LatLngLiteral
+  label: string
+  subtitle?: string
+  markerId?: string
+  labelOffsetX?: number
+  labelOffsetY?: number
+  labelScale?: number
+}) {
+  const showLeader = labelOffsetY !== 0
   return (
     <OverlayView position={position} mapPaneName={OverlayView.OVERLAY_MOUSE_TARGET}>
-      <div className="zone-marker-wrap marker-done" style={{ cursor: 'default' }}>
-        <div style={{ width: 9, height: 9, borderRadius: '50%', background: 'var(--accent)', boxShadow: '0 0 0 3px var(--accent-weak)', flexShrink: 0 }} />
-        <div className="marker-text-box">
+      <div
+        className="marker-done"
+        data-marker={markerId}
+        style={{ position: 'relative', width: 0, height: 0, cursor: 'default' }}
+      >
+        {showLeader && (
+          <svg
+            style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible', pointerEvents: 'none' }}
+            width="1"
+            height="1"
+          >
+            <line
+              x1={0}
+              y1={0}
+              x2={labelOffsetX}
+              y2={labelOffsetY}
+              stroke="var(--accent)"
+              strokeWidth="1.2"
+              strokeOpacity="0.65"
+            />
+          </svg>
+        )}
+        <div
+          className="site-marker-dot"
+          data-marker-dot={markerId}
+          style={{
+            position: 'absolute',
+            left: 0,
+            top: 0,
+            transform: 'translate(-50%, -50%)',
+            width: 9,
+            height: 9,
+            borderRadius: '50%',
+            background: 'var(--accent)',
+            boxShadow: '0 0 0 3px var(--accent-weak)',
+          }}
+        />
+        <div
+          className="marker-text-box"
+          style={{
+            position: 'absolute',
+            left: labelOffsetX,
+            top: labelOffsetY,
+            transform: 'translateY(-50%)',
+            marginLeft: 0,
+            ...(labelScale && labelScale !== 1 ? { fontSize: `calc(1.5vmin * ${labelScale})` } : {}),
+          }}
+        >
           <b>{label}</b>
           {subtitle && <span style={{ display: 'block', fontSize: '0.75em', color: '#708090', marginTop: 1 }}>{subtitle}</span>}
         </div>
@@ -160,7 +225,7 @@ const US_FEATURE_STYLE: google.maps.FeatureStyleOptions = {
   strokeWeight: 1.2,
 }
 
-export default function InfraMap({ lanes, zoneStates, vmStates, onZoneClick, center, zoom, homePosition, highlightUS, showSpokes, showHalos, mdLayer, showHyperdiskHub, showPartitionChips, showSliceViz, showMemberSites }: InfraMapProps) {
+export default function InfraMap({ lanes, zoneStates, vmStates, onZoneClick, center, zoom, homePosition, highlightUS, showSpokes, showHalos, mdLayer, showHyperdiskHub, showPartitionChips, showSliceViz, showMemberSites, homeLabelScale, siteLabelScale, regionLabelScale }: InfraMapProps) {
   const { config } = useConfig()
   const { isLoaded, loadError } = useJsApiLoader({ googleMapsApiKey: MAPS_API_KEY, libraries: MAPS_LIBRARIES })
 
@@ -409,8 +474,17 @@ export default function InfraMap({ lanes, zoneStates, vmStates, onZoneClick, cen
           </div>
         </OverlayView>
       )}
-      {showMemberSites && (config.memberSites ?? []).map(s => (
-        <SiteMarker key={s.label} position={{ lat: s.lat, lng: s.lng }} label={s.label} subtitle={s.subtitle} />
+      {showMemberSites && (config.memberSites ?? []).map((s: any) => (
+        <SiteMarker
+          key={s.label}
+          position={{ lat: s.lat, lng: s.lng }}
+          label={s.label}
+          subtitle={s.subtitle}
+          markerId={s.markerId}
+          labelOffsetX={s.labelOffsetX}
+          labelOffsetY={s.labelOffsetY}
+          labelScale={siteLabelScale}
+        />
       ))}
       <ZoneMarker
         key="home"
@@ -419,6 +493,10 @@ export default function InfraMap({ lanes, zoneStates, vmStates, onZoneClick, cen
         subtitle={config.home.markerSubtitle}
         subtitleHref={config.home.controllerConsoleHref}
         state="done"
+        offsetY={zoom < 10 ? ((config.home as any).zoomedOutLabelOffsetY ?? 0) : 0}
+        markerId="home"
+        labelScale={homeLabelScale}
+        pinDotToPosition={showMemberSites}
         onClick={() => {}}
       />
       {hyperdiskReady && (
@@ -450,15 +528,15 @@ export default function InfraMap({ lanes, zoneStates, vmStates, onZoneClick, cen
           <div className="md-doll-outer" data-visible={mdLayerReady === 'topology'}>
             <div className="md-doll-label">CLUSTER &middot; BLOCK &middot; RACK</div>
             <div className="md-doll-middle" data-visible={mdLayerReady === 'compute' || mdLayerReady === 'topology'}>
-              <div className="md-doll-label">H4D &middot; 192 CORES &middot; 200 GBPS FALCON</div>
+              <div className="md-doll-label">H4D &middot; 192 CORES &middot; 200 Gbps FALCON</div>
               <div className="md-doll-inner">
                 <div className="md-doll-storage">
-                  <div className="md-doll-storage-hero">10 TB/s</div>
+                  <div className="md-doll-storage-hero">10 TBps</div>
                   <div className="md-doll-storage-name">Managed Lustre</div>
                   <div className="md-doll-storage-meta">POSIX &middot; DDN</div>
                 </div>
                 <div className="md-doll-storage">
-                  <div className="md-doll-storage-hero">15 TB/s</div>
+                  <div className="md-doll-storage-hero">15 TBps</div>
                   <div className="md-doll-storage-name">Rapid Bucket</div>
                   <div className="md-doll-storage-meta">20M QPS &middot; Appendable</div>
                 </div>
@@ -486,6 +564,8 @@ export default function InfraMap({ lanes, zoneStates, vmStates, onZoneClick, cen
             onClick={() => onZoneClick(zone)}
             showHalo={showHalos}
             showPartitionChips={showPartitionChips}
+            markerId={zone.id}
+            labelScale={regionLabelScale}
           />
         )
       })}

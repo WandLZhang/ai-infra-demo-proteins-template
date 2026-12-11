@@ -1,13 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { theme } from '../config'
 import { formatEastern } from '../time'
+import { GCS_BUCKET, GCS_ORIGIN } from '../api'
+import { iapFetch } from '../iapSession'
 
-// Public-read bucket — all fetches anonymous.
-// Points at esmfold-tpu, the FASTEST lane (~25s), not af2-tpu. af2-tpu is last in the
-// serialized TPU chain and lands ~175s after the first lane finishes, so pointing here
+// Points at esmfold-tpu, the FASTEST lane (about 25s), not af2-tpu. af2-tpu is last in the
+// serialized TPU chain and lands about 175s after the first lane finishes, so pointing here
 // meant the viewer showed the PREVIOUS run's structure for the whole demo.
-const PDB_URL = 'https://storage.googleapis.com/wz-nih-demo-shared/job/esmfold-tpu.pdb'
-const PDB_METADATA_URL = 'https://storage.googleapis.com/storage/v1/b/wz-nih-demo-shared/o/job%2Fesmfold-tpu.pdb'
+const PDB_URL = `${GCS_ORIGIN}/${GCS_BUCKET}/job/esmfold-tpu.pdb`
+const PDB_METADATA_URL = `${GCS_ORIGIN}/storage/v1/b/${GCS_BUCKET}/o/job%2Fesmfold-tpu.pdb`
 
 // 30 seconds — picks up new ESMFold-TPU runs without user action, low load on GCS API.
 const POLL_INTERVAL_MS = 30_000
@@ -81,7 +82,7 @@ export default function ProteinViewer({ visible }: ProteinViewerProps) {
 
     async function refreshIfNew() {
       try {
-        const metaResp = await fetch(PDB_METADATA_URL, { cache: 'no-store', signal: controller.signal })
+        const metaResp = await iapFetch(PDB_METADATA_URL, { cache: 'no-store', signal: controller.signal, timeoutMs: 8_000 })
         // 404 = esmfold-tpu.pdb doesn't exist in GCS yet. Could be: fresh setup
         // (no run has ever completed), or a run in flight that wiped the
         // file before the new ESMFold-TPU has produced output. Show a clear
@@ -99,7 +100,7 @@ export default function ProteinViewer({ visible }: ProteinViewerProps) {
           return
         }
 
-        const pdbResp = await fetch(PDB_URL, { cache: 'no-store', signal: controller.signal })
+        const pdbResp = await iapFetch(PDB_URL, { cache: 'no-store', signal: controller.signal, timeoutMs: 12_000 })
         if (!pdbResp.ok) return fail(`PDB fetch returned HTTP ${pdbResp.status}`)
         const pdbText = await pdbResp.text()
 

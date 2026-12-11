@@ -51,12 +51,15 @@ export default function InfoButton({ title, sections, open, onToggle, variant = 
         <span className="material-icons" style={{ fontSize: 28 }}>info_outline</span>
       </button>
 
-      <div style={{
-        ...baseStyle,
-        opacity: open ? 1 : 0,
-        pointerEvents: open ? 'auto' as const : 'none' as const,
-        transition: 'opacity 0.25s cubic-bezier(0.16, 1, 0.3, 1)',
-      }}>
+      <div
+        data-info-popover={!isHero ? (open ? 'open' : 'closed') : undefined}
+        style={{
+          ...baseStyle,
+          opacity: open ? 1 : 0,
+          pointerEvents: open ? 'auto' as const : 'none' as const,
+          transition: 'opacity 0.25s cubic-bezier(0.16, 1, 0.3, 1)',
+        }}
+      >
         <div style={{ maxHeight: isHero ? 'calc(100vh - 140px)' : 'calc(100vh - 96px)', overflowY: 'auto', padding: '20px 24px' }}>
           {/* key includes body identity so cross-dissolve fires even when title is shared
               across slides (e.g. all three models* slides share the same hero title). */}

@@ -21,6 +21,10 @@ interface ZoneMarkerProps {
   onClick?: () => void
   showHalo?: boolean
   showPartitionChips?: boolean
+  offsetY?: number
+  markerId?: string
+  labelScale?: number
+  pinDotToPosition?: boolean
 }
 
 // The chip comes from the Slurm partition the job landed in, carried on the lane's allocate event.
@@ -40,19 +44,69 @@ const VM_STATE_COLORS: Record<MarkerState, string> = {
   done: 'var(--accent-soft)',
 }
 
-export default function ZoneMarker({ position, label, subtitle, subtitleHref, state, vms, onClick, showHalo, showPartitionChips }: ZoneMarkerProps) {
+export default function ZoneMarker({ position, label, subtitle, subtitleHref, state, vms, onClick, showHalo, showPartitionChips, offsetY, markerId, labelScale, pinDotToPosition }: ZoneMarkerProps) {
   const stateClass = state === 'done' ? 'marker-done' : state === 'active' ? 'marker-active' : state === 'provisioning' ? 'marker-provisioning' : state === 'failed' ? 'marker-failed' : ''
+
+  if (pinDotToPosition) {
+    return (
+      <OverlayView position={position} mapPaneName={OverlayView.OVERLAY_MOUSE_TARGET}>
+        <div
+          className={`zone-marker-wrap ${stateClass}`}
+          data-marker={markerId}
+          onClick={onClick}
+          style={{ position: 'relative', width: 0, height: 0, transform: 'none', display: 'block' }}
+        >
+          <div
+            className="marker-spinner-box"
+            data-marker-dot={markerId}
+            style={{ position: 'absolute', left: 0, top: 0, transform: 'translate(-50%, -50%)' }}
+          >
+            {showHalo && <div className="marker-halo" />}
+            <div className="rotatingBoxes1" />
+            <div className="rotatingBoxes2" />
+            <div className="rotatingBoxes3" />
+          </div>
+          <div
+            className="marker-text-box"
+            style={{
+              position: 'absolute',
+              left: 12,
+              top: 0,
+              transform: 'translateY(-50%)',
+              marginLeft: 0,
+              ...(labelScale && labelScale !== 1 ? { fontSize: `calc(1.5vmin * ${labelScale})` } : {}),
+            }}
+          >
+            <b>{label}</b>
+            {subtitle && !vms?.length && (
+              subtitleHref
+                ? <a href={subtitleHref} target="_blank" rel="noopener" style={{ display: 'block', fontSize: '0.75em', color: '#708090', textDecoration: 'none', marginTop: 1 }}>{subtitle}</a>
+                : <span style={{ display: 'block', fontSize: '0.75em', color: '#708090', marginTop: 1 }}>{subtitle}</span>
+            )}
+          </div>
+        </div>
+      </OverlayView>
+    )
+  }
 
   return (
     <OverlayView position={position} mapPaneName={OverlayView.OVERLAY_MOUSE_TARGET}>
-      <div className={`zone-marker-wrap ${stateClass}`} onClick={onClick}>
-        <div className="marker-spinner-box">
+      <div
+        className={`zone-marker-wrap ${stateClass}`}
+        data-marker={markerId}
+        onClick={onClick}
+        style={offsetY ? { transform: `translate(-50%, calc(-50% + ${offsetY}px))` } : undefined}
+      >
+        <div className="marker-spinner-box" data-marker-dot={markerId}>
           {showHalo && <div className="marker-halo" />}
           <div className="rotatingBoxes1" />
           <div className="rotatingBoxes2" />
           <div className="rotatingBoxes3" />
         </div>
-        <div className="marker-text-box">
+        <div
+          className="marker-text-box"
+          style={labelScale && labelScale !== 1 ? { fontSize: `calc(1.5vmin * ${labelScale})` } : undefined}
+        >
           <b>{label}</b>
           {subtitle && !vms?.length && (
             subtitleHref
