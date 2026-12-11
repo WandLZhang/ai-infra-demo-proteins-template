@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@source not "../screenshots";
 
 /* Hide React Flow node handles (the tiny circles) */
 .react-flow__handle { display: none !important; }

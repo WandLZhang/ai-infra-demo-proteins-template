@@ -1,8 +1,9 @@
-# Cloud Build upload filter — explicitly INCLUDE dist/ (which is gitignored
-# but needed by the Dockerfile that copies it into the nginx image).
+# Cloud Build upload filter — explicitly INCLUDE dist/, server.mjs, server/ (manifest, lockfile, runtime modules).
 node_modules
+server/node_modules
 test-results
 playwright-report
+screenshots
 .git
 .env
 .env.*
@@ -10,7 +11,15 @@ playwright-report
 src
 public
 tests
-package*.json
+scripts
+server/*.test.mjs
+/package.json
+/package-lock.json
+/index.html
 tsconfig.json
 vite.config.ts
 playwright.config.ts
+firebase.json
+nginx.conf
+talk_track.md
+README.md

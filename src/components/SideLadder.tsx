@@ -6,8 +6,9 @@ interface SideLadderProps {
   lanes: Record<BackendId, LaneStatus>
   onSelect: (id: BackendId) => void
   /** Backends to apply a cyan pulse halo to (e.g. all TPU on tpu2, or
-   *  esmfold-tpu + esmfold-gpu on tpu3 for the TorchTPU diff slide). */
+   *  esmfold-tpu + esmfold-gpu on tpu3 for the TorchTPU slide). */
   highlightBackends?: BackendId[]
+  /** Show the ' · best' and ' · N×' cost tags. They wait for the TPU slides. */
   showCostRatio: boolean
 }
 
@@ -15,7 +16,7 @@ function stateLabel(state: string): string {
   switch (state) {
     case 'idle': return 'ready'
     case 'queued': return 'queued'
-    // A lane reaches this state on whichever partition took the job, Spot or standard.
+    // Lanes reach this state on a standard node after the Spot failover.
     case 'allocating': return 'allocating'
     case 'pulling': return 'pulling container'
     case 'loading': return 'loading model'

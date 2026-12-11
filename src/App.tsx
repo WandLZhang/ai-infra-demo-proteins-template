@@ -8,9 +8,18 @@ import InfoButton from './components/InfoButton'
 import ProteinViewer from './components/ProteinViewer'
 import type { Protein, ModelId, BackendId, LaneStatus, PredictResponse } from './types'
 import { BACKENDS } from './backends'
-import { submitRun, pollStatus, pollEvents, listEventNames, pollTpuStatus, wakeStateServer, type TpuStatus } from './api'
+import { submitRun, pollStatus, pollEvents, listEventNames, pollTpuStatus, wakeStateServer, getManifest, type TpuStatus, type SlurmEvent } from './api'
+import {
+  IAP_CLICK_TO_REFRESH_MESSAGE,
+  IAP_REFRESHING_MESSAGE,
+  IAP_RELOAD_MESSAGE,
+  subscribeIapSessionState,
+  triggerManualIapRefresh,
+  type IapSessionState,
+} from './iapSession'
 import { theme, accentAlpha, useConfig } from './config'
 import SetupWizard from './components/SetupWizard'
+import { STORY_NODES_FOR_BACKEND, consoleUrlForEvent, nodeLabel, showNodeNames } from './storyNodes'
 
 const PROTEINS: Protein[] = [
   { id: 'brca1', name: 'BRCA1 BRCT', sequence: 'NAMEESVSREKPELTASTERVNKRMS...', uniprotId: 'P38398', description: 'Breast cancer tumor suppressor — DNA repair', residueCount: 260 },
@@ -21,27 +30,45 @@ const PROTEINS: Protein[] = [
   { id: 'cftr', name: 'CFTR NBD1', sequence: 'NLTTTEVVMENVTAFWEEGFGEL...', uniprotId: 'P13569', description: 'Cystic fibrosis transmembrane regulator', residueCount: 251 },
 ]
 
+const urlParams = new URLSearchParams(window.location.search)
+// ?follow=1 follows runs started outside this tab. Off by default: the map opens on the home campus, as every
+// demo does, and the presenter's Enter on the login node submits the run.
+const FOLLOW = urlParams.get('follow') === '1'
+// A link with ?run=<the run's submitted_at>, opened after the run has started, attaches the map to it at once
+// instead of waiting on home for the next run.
+const RUN_LINK = urlParams.get('run')
+
 // UX phases: zoomed on the home building (config.home.buildingName) → terminal → submit → zoom out → catalog → catalog2 → results
 type Phase = 'home' | 'dispatching' | 'running' | 'catalog' | 'catalog2' | 'catalog3' | 'catalog4' | 'md1' | 'md2' | 'md3' | 'pd1' | 'pd2' | 'img' | 'tpu1' | 'tpu2' | 'tpu3' | 'models1' | 'models2' | 'models3' | 'pse' | 'done'
-
-function initLaneStatus(backendId: BackendId): LaneStatus {
-  const b = BACKENDS.find(b => b.id === backendId)!
-  return { backendId, state: 'idle', startedAt: null, completedAt: null, elapsedMs: 0, costAccumulated: 0, result: null, error: null, talkTrackSlide: b.talkTrackSlide, talkTrackLabel: b.talkTrackLabel }
-}
-
-// Slurm node names that aren't the name of the TPU behind them. slurmd on nih-v5e-c1a (a v5e-4 in
-// us-central1-a) registers as nihprotein-tpuv6eeast5a-0, and run_backend.sh reports SLURMD_NODENAME,
-// so the console link, the map marker and the terminal show the TPU's own name.
-const TPU_FOR_SLURM_NODE: Record<string, string> = { 'nihprotein-tpuv6eeast5a-0': 'nih-v5e-c1a' }
-const nodeLabel = (vm: string) => TPU_FOR_SLURM_NODE[vm] ?? vm
-const showNodeNames = (msg: string) =>
-  Object.entries(TPU_FOR_SLURM_NODE).reduce((m, [slurm, tpu]) => m.split(slurm).join(tpu), msg)
 
 // Enter / ArrowRight advance along SLIDE_ORDER and ArrowLeft walks it back, so the two directions
 // can't drift apart. The summit cut presents 10 slides after home; 'models1' is the last manual slide.
 const SLIDE_ORDER: Phase[] = [
   'running', 'catalog', 'pd1', 'img', 'catalog2', 'catalog4', 'md1', 'tpu1', 'tpu3', 'models1',
 ]
+
+function initLaneStatus(backendId: BackendId): LaneStatus {
+  const b = BACKENDS.find(b => b.id === backendId)!
+  return { backendId, state: 'idle', startedAt: null, completedAt: null, elapsedMs: 0, costAccumulated: 0, result: null, error: null, talkTrackSlide: b.talkTrackSlide, talkTrackLabel: b.talkTrackLabel }
+}
+
+// The terminal has to read in a split-view window, so each event gets one short line built from its own fields,
+// and the steps between allocation and the result get none. An event this doesn't know prints its message.
+function secsLabel(ms: number): string {
+  if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 20_000 ? 1 : 0)} s`
+  const s = Math.round(ms / 1000)
+  return `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`
+}
+function terminalLine(ev: SlurmEvent & Record<string, any>): string | null {
+  const b: string = ev.backend || ''
+  const ms = ev.elapsed_ms, cost = ev.cost
+  if (ev.type === 'loading' || ev.type === 'inferring') return null
+  if (ev.type === 'sched_allocate' && ev.partition && ev.region) return `sched: ${ev.partition} node in ${ev.region}`
+  if (ev.type === 'allocate' && ev.zone) return `${b} → ${ev.zone}`
+  if (ev.type === 'done' && typeof ms === 'number' && typeof cost === 'number') return `${b} done · ${secsLabel(ms)} · $${cost.toFixed(4)}`
+  return ev.msg
+}
+
 
 export default function App() {
   const { config } = useConfig()
@@ -58,6 +85,8 @@ export default function App() {
   // Shown on the home terminal. The dispatch lines only render off home, so a failed submit
   // written there was invisible and the presenter saw nothing happen.
   const [submitError, setSubmitError] = useState<string | null>(null)
+  const [iapState, setIapState] = useState<IapSessionState>('ok')
+  const iapExpired = iapState !== 'ok'
   const [infoOpen, setInfoOpen] = useState(false)
   const lineQueue = useRef<import('./api').SlurmEvent[]>([])
   const dripRef = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -68,12 +97,13 @@ export default function App() {
   const isMd = phase === 'md1' || phase === 'md2' || phase === 'md3'
   const isPd1 = phase === 'pd1'  // pd1 stays zoomed on us-central1 with Hyperdisk hub
   const isTpu = phase === 'tpu1' || phase === 'tpu2' || phase === 'tpu3'
+  // The protein panel shows on the science slides and on the models3 ecosystem close.
   const isModels = phase === 'models1' || phase === 'models2' || phase === 'models3'
   const sideLadderHighlight: BackendId[] =
     phase === 'tpu2' ? ['af2-tpu', 'esmfold-tpu', 'boltz2-tpu'] :
     phase === 'tpu3' ? ['esmfold-tpu', 'esmfold-gpu'] :
     []
-  // The ladder's TPU-vs-GPU cost ratio waits for the TPU slides, where the talk makes that comparison.
+  // The ladder's TPU-vs-GPU cost ratio waits for the TPU slides, where the talk makes that comparison (summit 20e5eb5).
   const showCostRatio = SLIDE_ORDER.indexOf(phase) >= SLIDE_ORDER.indexOf('tpu1')
   const mapCenter = phase === 'home'
     ? config.home.cameraLatLng  // camera offset S+E of the home marker so the spinner sits above the terminal
@@ -82,7 +112,7 @@ export default function App() {
       : isTpu
         ? { lat: 39.9623, lng: -83.0007 }  // us-east5 (Columbus, OH) — TPU east
         : { lat: 39.5, lng: -98.35 }
-  const mapZoom = phase === 'home' ? 12 : isMd || isPd1 || isTpu ? 6 : 5
+  const mapZoom = phase === 'home' ? (config.home.zoom ?? 12) : isMd || isPd1 || isTpu ? 6 : 5
   const mdLayer: 'storage' | 'compute' | 'topology' | null =
     phase === 'md1' ? 'storage' :
     phase === 'md2' ? 'compute' :
@@ -104,13 +134,12 @@ export default function App() {
   const pollBusy = useRef(false)
   const terminalRef = useRef<HTMLDivElement>(null)
   const terminalDone = useRef(false)
+  // True while this tab's own submit is in flight, so the follower doesn't take the same run twice.
+  const submitting = useRef(false)
+  // True once this tab has submitted or attached to a run, so stepping back to home never re-submits.
+  const everRan = useRef(false)
 
-  function consoleUrl(ev: { vm?: string | null, zone?: string, partition?: string, project?: string }): string {
-    if (!ev.vm || !ev.zone || !ev.project) return ''
-    if (ev.partition === 'tpu' || ev.partition === 'spot-tpu')
-      return `https://console.cloud.google.com/compute/tpus/details/${ev.zone}/${nodeLabel(ev.vm)}?project=${ev.project}`
-    return `https://console.cloud.google.com/compute/instancesDetail/zones/${ev.zone}/instances/${ev.vm}?project=${ev.project}`
-  }
+  const consoleUrl = consoleUrlForEvent
 
   const startPolling = useCallback(() => {
     if (pollRef.current) clearInterval(pollRef.current)
@@ -119,7 +148,6 @@ export default function App() {
     terminalDone.current = false
     sawRunActive.current = false
     pollBusy.current = false
-
     const drainNext = () => {
       if (lineQueue.current.length === 0) {
         dripRef.current = setTimeout(drainNext, 500) as any
@@ -127,12 +155,13 @@ export default function App() {
       }
       const ev = lineQueue.current.shift()! as any
 
-      // ── Terminal: show msg for all visible event types ──
+      // ── Terminal: one short line per event, or none ──
       if (!terminalDone.current && ev.type !== 'node_up') {
         if (ev.type === 'complete') {
           terminalDone.current = true
         } else {
-          setDispatchLines(prev => [...prev, showNodeNames(ev.msg)])
+          const line = terminalLine(ev)
+          if (line) setDispatchLines(prev => [...prev, showNodeNames(line)])
         }
       }
 
@@ -193,16 +222,33 @@ export default function App() {
               setZoneStates(prev => ({ ...prev, [region]: 'active' }))
               setVmStates(prev => ({ ...prev, [ev.vm!]: { name: nodeLabel(ev.vm!), zone: region, state: 'active', href: consoleUrl(ev), partition: ev.partition || prev[ev.vm!]?.partition } }))
             }
+            if (bid && STORY_NODES_FOR_BACKEND[bid]) {
+              for (const story of STORY_NODES_FOR_BACKEND[bid]!) {
+                setZoneStates(prev => ({ ...prev, [story.zone]: 'active' }))
+                setVmStates(prev => ({ ...prev, [story.key]: { name: story.name, zone: story.zone, state: 'active', href: story.href, partition: story.partition } }))
+              }
+            }
             break
           case 'done':
             if (ev.vm) {
               setVmStates(prev => prev[ev.vm!] ? { ...prev, [ev.vm!]: { ...prev[ev.vm!], state: 'done' } } : prev)
+            }
+            if (bid && STORY_NODES_FOR_BACKEND[bid]) {
+              for (const story of STORY_NODES_FOR_BACKEND[bid]!) {
+                setVmStates(prev => prev[story.key] ? { ...prev, [story.key]: { ...prev[story.key], state: 'done' } } : { ...prev, [story.key]: { name: story.name, zone: story.zone, state: 'done', href: story.href, partition: story.partition } })
+                setZoneStates(prev => ({ ...prev, [story.zone]: prev[story.zone] === 'active' ? 'active' : 'done' }))
+              }
             }
             break
           case 'failed':
             if (ev.vm) {
               setVmStates(prev => prev[ev.vm!] ? { ...prev, [ev.vm!]: { ...prev[ev.vm!], state: 'failed' } } : prev)
               setZoneStates(prev => ({ ...prev, [region]: prev[region] === 'active' || prev[region] === 'done' ? prev[region] : 'failed' }))
+            }
+            if (bid && STORY_NODES_FOR_BACKEND[bid]) {
+              for (const story of STORY_NODES_FOR_BACKEND[bid]!) {
+                setVmStates(prev => prev[story.key] ? { ...prev, [story.key]: { ...prev[story.key], state: 'failed' } } : prev)
+              }
             }
             break
           case 'spot_fail':
@@ -299,12 +345,42 @@ export default function App() {
       .catch(err => console.warn('TPU status poll failed:', err))
     const tpuPoll = setInterval(refreshTpu, 10000)
     refreshTpu()
+    const unsubIap = subscribeIapSessionState(setIapState)
     return () => {
+      unsubIap()
       clearInterval(tpuPoll)
       if (pollRef.current) clearInterval(pollRef.current)
       if (dripRef.current) clearTimeout(dripRef.current)
     }
   }, [])
+
+  // Align the home terminal horizontally with the home marker box (or 30vw offline fallback) and cap its width
+  // short of both the side ladder and the open (i) popover so larger home scaling stays clear on laptop screens.
+  const [homeTermGeom, setHomeTermGeom] = useState<{ left: number; maxWidth: number } | null>(null)
+  useEffect(() => {
+    if (phase !== 'home') return
+    const measure = () => {
+      const markerBox = document.querySelector('[data-marker="home"] .marker-text-box')
+      const rightObstacles = [
+        ...document.querySelectorAll('.sideLadderItem'),
+        ...document.querySelectorAll('[data-info-popover="open"]'),
+      ]
+      if (rightObstacles.length === 0) return
+      const left = markerBox
+        ? Math.round(markerBox.getBoundingClientRect().left)
+        : Math.round(window.innerWidth * 0.30)
+      const rightEdge = Math.min(...rightObstacles.map(el => el.getBoundingClientRect().left))
+      const maxWidth = Math.max(240, Math.round(rightEdge - 16 - left))
+      setHomeTermGeom(prev => prev && prev.left === left && prev.maxWidth === maxWidth ? prev : { left, maxWidth })
+    }
+    measure()
+    const id = setInterval(measure, 250)
+    window.addEventListener('resize', measure)
+    return () => {
+      clearInterval(id)
+      window.removeEventListener('resize', measure)
+    }
+  }, [phase, infoOpen])
 
   // While the home slide waits for Enter, keep the state server warm: a call on load, then one every
   // 5 minutes, inside Cloud Run's 15-minute idle window. Failures only warn; the submit still works.
@@ -320,10 +396,76 @@ export default function App() {
     if (terminalRef.current) {
       terminalRef.current.scrollTop = terminalRef.current.scrollHeight
     }
-  }, [dispatchLines])
+  }, [dispatchLines, iapExpired])
+
+  // A run started elsewhere: fast-science's launch on the Cloud Workstation POSTs the same /api/submit that
+  // Enter does. The page leaves home for running as if Enter had been pressed. `stale` holds the event names
+  // listed before the new manifest appeared, which are the last run's.
+  const followRun = useCallback((stale: string[], proteinId?: string) => {
+    everRan.current = true
+    seenEvents.current = new Set(stale)
+    const p = PROTEINS.find(x => x.id === proteinId)
+    if (p) setCurrentProtein(p)
+    setSubmitError(null)
+    setDispatchLines([])
+    setLanes(Object.fromEntries(BACKENDS.map(b => [b.id, initLaneStatus(b.id)])) as Record<BackendId, LaneStatus>)
+    setZoneStates({})
+    setVmStates({})
+    setPhase('running')
+    startPolling()
+  }, [startPolling])
+
+  // On home, watch job/manifest.json every 2 s. predict.sh writes a new submitted_at at the start of every run.
+  useEffect(() => {
+    if (phase !== 'home' || !FOLLOW) return
+    let baseline: string | null | undefined
+    let names: string[] = []
+    let busy = false
+    let stopped = false
+    const tick = async () => {
+      if (busy || stopped || submitting.current) return
+      busy = true
+      try {
+        const [list, m] = await Promise.all([listEventNames().catch(() => null), getManifest()])
+        if (stopped || submitting.current) return
+        const at = m?.submitted_at ?? null
+        if (baseline === undefined) baseline = at
+        else if (at && at !== baseline) {
+          stopped = true
+          followRun(names, m?.protein_id)
+          return
+        }
+        if (list) names = list
+      } catch (err) {
+        console.warn('Follow poll failed:', err)
+      } finally {
+        busy = false
+      }
+    }
+    tick()
+    const id = setInterval(tick, 2000)
+    return () => { stopped = true; clearInterval(id) }
+  }, [phase, followRun])
+
+  // Opened from fast-science's link: attach to the run in flight. Event objects are named
+  // job/log/<epoch ns>-<who>.json, so the ones from before this run's submitted_at are the last run's.
+  useEffect(() => {
+    if (!RUN_LINK) return
+    Promise.all([listEventNames().catch(() => [] as string[]), getManifest()]).then(([names, m]) => {
+      const at = m?.submitted_at
+      if (!at || at < RUN_LINK) return  // the run isn't written yet; the follower takes it when it is
+      const cutoff = BigInt(Date.parse(at)) * 1_000_000n
+      const stale = names.filter(n => {
+        const seq = n.slice(n.lastIndexOf('/') + 1).split('-')[0]
+        return seq.length > 0 && [...seq].every(c => c >= '0' && c <= '9') && BigInt(seq) < cutoff
+      })
+      followRun(stale, m?.protein_id)
+    }).catch(err => console.warn('Run link attach failed:', err))
+  }, [followRun])
 
   const handleSubmit = useCallback(async () => {
     setSubmitError(null)
+    submitting.current = true
     try {
       // Every event object already in the log belongs to an earlier run. Mark them seen before
       // submitting. Keyed on object names rather than timestamps, so a presenter laptop with a
@@ -342,25 +484,28 @@ export default function App() {
         setZoneStates({})
         setVmStates({})
       }
+      everRan.current = true
       setPhase('running')
       startPolling()
     } catch (err) {
       console.error('Submit failed:', err)
       setSubmitError(`sbatch: error: submit failed (${err instanceof Error ? err.message : String(err)})`)
       setPhase('home')
+    } finally {
+      submitting.current = false
     }
   }, [currentProtein, startPolling])
 
-  // Enter + Arrow keys walk SLIDE_ORDER: home → run → catalog → … → pse
   React.useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (wizardOpen) return
       if (e.key === 'Enter' || e.key === 'ArrowRight') {
         e.preventDefault()
         if (phase === 'home') {
-          // If a run is already in flight (user navigated back here), just go forward without re-submitting
-          const hasActiveRun = Object.values(lanes).some(l => l.state !== 'idle' && l.state !== 'done' && l.state !== 'failed')
-          if (hasActiveRun) setPhase('running')
+          // Once this tab holds a run, in flight or finished, go back to it. Only a tab that never
+          // attached to a run submits, and the server attaches that submit to a run already in flight.
+          const hasRun = everRan.current || Object.values(lanes).some(l => l.state !== 'idle')
+          if (hasRun) setPhase('running')
           else handleSubmit()
         }
         else {
@@ -381,15 +526,37 @@ export default function App() {
   }, [phase, handleSubmit, lanes, wizardOpen])
 
   const isRunning = phase === 'dispatching' || phase === 'running'
+  const isHome = phase === 'home'
+  const homeTextScale = (config.home as { homeTextScale?: number }).homeTextScale ?? 1.75
 
   return (
     <div style={{ width: '100vw', height: '100vh', background: '#202124', overflow: 'hidden', position: 'relative' }}>
       {/* Fullscreen map — zoom driven by phase */}
-      <InfraMap lanes={lanes} zoneStates={zoneStates} vmStates={vmStates} onZoneClick={setSelectedZone} center={mapCenter} zoom={mapZoom} homePosition={config.home.markerLatLng} highlightUS={phase === 'catalog2' || phase === 'catalog3' || phase === 'catalog4'} showSpokes={phase === 'catalog2' || phase === 'catalog3' || phase === 'catalog4'} showHalos={phase === 'catalog3' || phase === 'catalog4'} mdLayer={mdLayer} showHyperdiskHub={showHyperdiskHub} showPartitionChips={showPartitionChips} showSliceViz={showSliceViz} />
+      <InfraMap
+        lanes={lanes}
+        zoneStates={zoneStates}
+        vmStates={vmStates}
+        onZoneClick={setSelectedZone}
+        center={mapCenter}
+        zoom={mapZoom}
+        homePosition={config.home.markerLatLng}
+        highlightUS={phase === 'catalog2' || phase === 'catalog3' || phase === 'catalog4'}
+        showSpokes={phase === 'catalog2' || phase === 'catalog3' || phase === 'catalog4'}
+        showHalos={phase === 'catalog3' || phase === 'catalog4'}
+        mdLayer={mdLayer}
+        showHyperdiskHub={showHyperdiskHub}
+        showPartitionChips={showPartitionChips}
+        showSliceViz={showSliceViz}
+        showMemberSites={isHome}
+        homeLabelScale={isHome ? homeTextScale : 1.12}
+        siteLabelScale={1.35}
+        regionLabelScale={1.2}
+      />
 
       {/* Top-right: TPU status badge */}
       <div style={{
-        position: 'fixed', bottom: 15, right: 15, zIndex: 25,
+        // On the models slides the protein column fills the right --results-w, so the badge moves left of it.
+        position: 'fixed', bottom: 15, right: isModels ? 'calc(var(--results-w) + 15px)' : 15, zIndex: 25,
         display: 'flex', alignItems: 'center', gap: 6,
         background: 'rgba(255,255,255,0.97)', border: '1px solid #dadce0',
         boxShadow: '0 1px 2px rgba(60,64,67,0.3), 0 1px 3px 1px rgba(60,64,67,0.15)',
@@ -462,40 +629,87 @@ export default function App() {
       {/* Terminal — top edge anchored, auto-scrolls to bottom as new lines append */}
       <div ref={terminalRef} className="terminal-box" style={{
         position: 'fixed',
-        // Home: original small centered box (42vh top + 25vh tall → 33vh bottom).
-        // Non-home: spans from below hamburger to just above location-paper (~12vw + buffer).
-        top:    phase === 'home' ? '42vh' : '75px',
-        bottom: phase === 'home' ? '33vh' : 'calc(12vw + 12px)',
-        // Tighter when anchored so more map is visible. Width animates in Phase 2.
-        width:  phase === 'home' ? '30vw' : '22vw',
-        // Always anchored at left: 1vw. Centered on home via transform alone (no jiggle).
-        // translateX(34vw) puts left edge at 35vw = (100-30)/2, centering the 30vw home box.
+        // Home: UMiami-sized box sitting cleanly below home marker and above location-paper.
+        // Non-home: spans from below hamburger to above location-paper (12vw + buffer).
+        top:    isHome ? '47vh' : '75px',
+        // Off home the box grows with its lines up to the location paper, so an empty black block doesn't cover
+        // the map in a split-view window.
+        bottom: isHome ? '28vh' : 'auto',
+        maxHeight: isHome ? undefined : 'calc(100vh - 75px - 12vw - 12px)',
+        // The models slides are about the results, and the open panel sits where the terminal would show through.
+        opacity: isModels && !iapExpired ? 0 : 1,
+        pointerEvents: isModels && !iapExpired ? 'none' : 'auto',
+        fontSize: isHome ? `calc(1.2vmin * ${homeTextScale})` : '1.38vmin',
+        // Home aligns left with the home marker and grows to fit 50ch while staying clear of the side ladder and (i) panel.
+        width: isHome
+          ? (homeTermGeom ? `min(calc(50ch + 26px), ${homeTermGeom.maxWidth}px)` : '30vw')
+          : 'clamp(240px, 25vw, 415px)',
+        // Always anchored at left: 1vw; positioned via transform alone (no layout jiggle).
         left: '1vw',
-        transform: phase === 'home' ? 'translateX(34vw)' : 'translateX(0)',
-        // Two-phase: slide horizontally first (0-0.35s), THEN resize (0.35-0.70s) vertically + horizontally.
-        transition:
-          'transform 0.35s cubic-bezier(0.4, 0, 0.2, 1),' +
-          ' top 0.35s cubic-bezier(0.4, 0, 0.2, 1) 0.35s,' +
-          ' bottom 0.35s cubic-bezier(0.4, 0, 0.2, 1) 0.35s,' +
-          ' width 0.35s cubic-bezier(0.4, 0, 0.2, 1) 0.35s',
+        transform: isHome
+          ? (homeTermGeom ? `translateX(calc(${homeTermGeom.left}px - 1vw))` : 'translateX(34vw)')
+          : 'translateX(0)',
+        // On home, respond immediately to viewport or popover changes; off home keep the two-phase slide-then-resize.
+        transition: isHome
+          ? 'transform 0.2s ease, width 0.2s ease, opacity 0.3s ease'
+          : 'transform 0.35s cubic-bezier(0.4, 0, 0.2, 1),' +
+            ' top 0.35s cubic-bezier(0.4, 0, 0.2, 1) 0.35s,' +
+            ' bottom 0.35s cubic-bezier(0.4, 0, 0.2, 1) 0.35s,' +
+            ' width 0.35s cubic-bezier(0.4, 0, 0.2, 1) 0.35s,' +
+            ' font-size 0.35s cubic-bezier(0.4, 0, 0.2, 1) 0.35s,' +
+            ' opacity 0.3s ease',
         zIndex: 20,
       }}>
-        <div style={{ color: '#9aa0a6', fontSize: '1vmin' }}>Last login: {new Date().toLocaleString()} on tty1</div>
+        <div style={{ color: '#9aa0a6', fontSize: isHome ? `calc(1vmin * ${homeTextScale})` : '1.15vmin' }}>Last login: {new Date().toLocaleString()} on tty1</div>
         <div style={{ color: '#e8eaed' }}>{`researcher@${config.home.loginNode}:~$ `}<span style={{ color: 'var(--accent-term)' }}>sbatch predict.sh \</span></div>
         <div style={{ color: 'var(--accent-term)' }}>  --model=all --target=both --protein={currentProtein.id} \</div>
         <div style={{ color: 'var(--accent-term)' }}>  --requeue --partition=tpu,gpu</div>
-        {phase === 'home' && submitError && (
+        {isHome && submitError && !(iapExpired && submitError.includes(IAP_RELOAD_MESSAGE)) && (
           <div className="terminal-line" style={{ marginTop: 6, color: '#EA4335' }}>{submitError}</div>
         )}
-        {phase === 'home' && (
-          <div style={{ marginTop: 6, color: '#9aa0a6', fontSize: '1.1vmin' }}>{submitError ? 'Press Enter to retry' : 'Press Enter to submit'}</div>
+        {isHome && (
+          <div style={{ marginTop: 6, color: '#9aa0a6', fontSize: `calc(1.1vmin * ${homeTextScale})` }}>
+            {submitError ? 'Press Enter to retry' : FOLLOW ? 'Waiting for a run from the workstation · Enter submits from here' : 'Press Enter to submit'}
+          </div>
         )}
-        {phase !== 'home' && dispatchLines.length > 0 && (
+        {!isHome && dispatchLines.length > 0 && (
           <>
             {dispatchLines.map((line, i) => (
               <div key={i} className="terminal-line" style={{ color: '#FDD663', marginTop: i === 0 ? 6 : 0 }}>{line}</div>
             ))}
           </>
+        )}
+        {iapExpired && (
+          <button
+            type="button"
+            className="terminal-line iap-session-expired"
+            onClick={(e) => {
+              e.stopPropagation()
+              triggerManualIapRefresh().then(ok => {
+                if (ok) {
+                  pollTpuStatus().then(s => { if (s) setTpuStatus(s) }).catch(() => {})
+                }
+              })
+            }}
+            style={{
+              display: 'block',
+              marginTop: 6,
+              padding: 0,
+              border: 'none',
+              background: 'none',
+              color: '#EA4335',
+              font: 'inherit',
+              textAlign: 'left',
+              cursor: iapState === 'refreshing' ? 'wait' : 'pointer',
+              textDecoration: iapState === 'refreshing' ? 'none' : 'underline',
+            }}
+          >
+            {iapState === 'refreshing'
+              ? IAP_REFRESHING_MESSAGE
+              : iapState === 'refresh-failed'
+                ? IAP_RELOAD_MESSAGE
+                : IAP_CLICK_TO_REFRESH_MESSAGE}
+          </button>
         )}
         {phase === 'done' && lineQueue.current.length === 0 && <div className="terminal-line" style={{ color: '#e8eaed' }}>{`researcher@${config.home.loginNode}:~$ ▌`}</div>}
       </div>
@@ -533,81 +747,49 @@ export default function App() {
           phase === 'dispatching' ? 'Multi-Region Burst' :
           phase === 'running' ? 'Multi-Region Burst' :
           phase === 'catalog' ? 'Research Applications Catalog' :
+          phase === 'pd1' ? 'Independent GPU Jobs' :
+          phase === 'img' ? 'Independent GPU Jobs: Fractional & Serverless' :
           phase === 'catalog2' ? 'Data-Anchored Burst: Storage' :
-          phase === 'catalog3' ? 'Data-Anchored Burst: Caching' :
           phase === 'catalog4' ? 'Data-Anchored Burst: vs AWS & Azure' :
           phase === 'md1' ? 'Tightly-Coupled Simulation' :
-          phase === 'md2' ? 'H4D + Cloud RDMA (Falcon)' :
-          phase === 'md3' ? 'Five MPI-Specific Google Features' :
-          phase === 'pd1' ? 'Independent GPU Jobs' :
-          phase === 'pd2' ? 'Consumption Models' :
-          phase === 'img' ? 'Independent GPU Jobs: Fractional & Serverless' :
           phase === 'tpu1' ? 'TPUs' :
-          phase === 'tpu2' ? 'Why TPU Economics Are Structural' :
           phase === 'tpu3' ? 'PyTorch on TPU: ESMFold in 5 Lines' :
           phase === 'models1' ? 'AI Models Only Google Has' :
-          phase === 'models2' ? 'Google Science Bench' :
-          phase === 'models3' ? 'Ecosystem Partnerships' :
-          phase === 'pse' ? 'Public Sector Economics' :
           'Results'
         }
         sections={
           phase === 'home' ? [
-            { body: 'Google designs its own silicon, network transport, and datacenter hardware — attributes that make bursting to Google <a href="https://www.gartner.com/doc/reprints?id=1-2NMT0142&ct=260630&st=sb" target="_blank">worth a closer look</a>.\n\nOn screen is an on-prem Slurm login node: press Enter and <code>sbatch predict.sh --model=all --target=both --protein=brca1 --requeue --partition=tpu,gpu</code> bursts six inference jobs across both TPU and GPU partitions to whichever cloud regions have capacity.' },
+            { body: 'Google designs its own silicon, network transport, and datacenter hardware — attributes that make bursting to Google [worth a closer look](https://www.gartner.com/doc/reprints?id=1-2NMT0142&ct=260630&st=sb).\n\nOn screen is an on-prem Slurm login node: press Enter and `sbatch predict.sh --model=all --target=both --protein=brca1 --requeue --partition=tpu,gpu` bursts six inference jobs across both TPU and GPU partitions to whichever cloud regions have capacity.' },
           ] :
           phase === 'dispatching' || phase === 'running' ? [
-            { body: '<a href="https://cloud.google.com/managed-microsoft-ad/docs/overview" target="_blank">Managed AD</a> bridges researchers\' on-prem UID/GID into the cloud, so they log in with the same identity they use today. It\'s one Slurm, one identity, one <code>/data</code> — researchers submit <code>sbatch</code> exactly as they do on-prem, and Cloud Storage FUSE mounts the same paths.\n\nAnd capacity takes care of itself: if a zone can\'t grab a node, Slurm\'s <code>--requeue</code> waits and retries in the next region — you\'ll see the jobs move across west, central, and east regions on their own.' },
+            { body: '[Managed AD](https://cloud.google.com/managed-microsoft-ad/docs/overview) bridges researchers\' on-prem UID/GID into the cloud, so they log in with the same identity they use today. It\'s one Slurm, one identity, one `/data` — researchers submit `sbatch` exactly as they do on-prem, and Cloud Storage FUSE mounts the same paths.\n\nAnd capacity takes care of itself: if a zone can\'t grab a node, Slurm\'s `--requeue` waits and retries in the next region — you\'ll see the jobs move across west, central, and east regions on their own.' },
           ] :
           phase === 'catalog' ? [
-            { body: 'Every research institution runs hundreds of software titles across its clusters. We sort them into three workload shapes, ordered from quickest cloud win to deepest HPC:\n\n<ul style="margin: 8px 0; padding-left: 18px; list-style-type: none;"><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><b>Independent GPU Jobs</b></li><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><b>Data-Anchored Burst</b></li><li style="margin-bottom: 0; padding-left: 12px; border-left: 2px solid #dadce0;"><b>Tightly-Coupled Simulation</b></li></ul>' },
-          ] :
-          phase === 'catalog2' ? [
-            { body: 'Input datasets are large — hundreds of GB per session — but static per experiment, which makes this an ideal burst profile.\n\nOnly Google has multi-region buckets: compute nodes in every burst region mount the same <code>/data/</code> paths via <a href="https://cloud.google.com/storage/docs/cloud-storage-fuse/overview" target="_blank">Cloud Storage FUSE</a> — one shared namespace everywhere, read anywhere and write results back.' },
-          ] :
-          phase === 'catalog3' ? [
-            { body: '<a href="https://docs.cloud.google.com/storage/docs/rapid/rapid-cache" target="_blank">Rapid Cache</a> puts an SSD-backed zonal cache in each burst region in front of the multi-region bucket at <b>2.5 TB/s, sub-millisecond latency</b> — repeated reads are served locally, so you don\'t re-pay cross-region transfer on cache hits.\n\n<a href="https://docs.cloud.google.com/kubernetes-engine/docs/how-to/image-streaming" target="_blank">Image Streaming</a> has a workload starting in seconds even on 60GB containers.' },
-          ] :
-          phase === 'catalog4' ? [
-            { body: '<b>AWS S3</b> and <b>Azure Blob</b> have no multi-region buckets — and no equivalent to <a href="https://docs.cloud.google.com/storage/docs/rapid/rapid-cache" target="_blank">Rapid Cache</a> or <a href="https://docs.cloud.google.com/storage/docs/rapid/rapid-bucket" target="_blank">Rapid Bucket</a> at any tier. Our storage is uniquely suited in the market for AI infrastructure workloads.' },
-          ] :
-          phase === 'md1' ? [
-            { body: 'Tightly-coupled MPI simulation — molecular dynamics, CFD, and finite-element multiphysics. Multi-node, latency-sensitive, anchored in one region.\n\nThe hot scratch tier is <a href="https://docs.cloud.google.com/managed-lustre/docs/overview" target="_blank">Managed Lustre</a> with full POSIX at <b>10 TB/s</b> — 5 to 20× faster than AWS FSx for Lustre or Azure Managed Lustre. And Google keeps these runs alive:\n\n<ul style="margin: 8px 0; padding-left: 18px; list-style-type: none;"><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://docs.cloud.google.com/cluster-director/docs/orchestration" target="_blank"><b>Cluster Director</b></a> — topology-aware Slurm that colocates ranks on the same rack.</li><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://docs.cloud.google.com/ai-hypercomputer/docs/workloads/enable-node-health-prediction" target="_blank"><b>Node Health Prediction</b></a> — drains a degrading node up to 5 hours before it fails.</li><li style="margin-bottom: 0; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://cloud.google.com/blog/products/networking/introducing-virgo-megascale-data-center-fabric" target="_blank"><b>Optical Circuit Switching</b></a> — reroutes around a dead chip mid-job, no restart.</li></ul>' },
-          ] :
-          phase === 'md2' ? [
-            { body: '<a href="https://cloud.google.com/blog/products/compute/new-h4d-vms-optimized-for-hpc" target="_blank">H4D</a> is the HPC-optimized VM, purpose-built for tightly-coupled MPI. Hardware: <b>5th-gen AMD EPYC Turin, 192 vCPUs, up to 1.5 TB RAM, 200 Gbps</b> <a href="https://docs.cloud.google.com/compute/docs/instances/create-vm-with-rdma" target="_blank">Cloud RDMA</a> via <a href="https://cloud.google.com/blog/topics/systems/introducing-falcon-a-reliable-low-latency-hardware-transport" target="_blank">Falcon</a> — higher RAM and newer CPU generation than competitors. Published benchmarks: <a href="https://cloud.google.com/blog/products/compute/new-h4d-vms-optimized-for-hpc" target="_blank">GROMACS Lignocellulose</a> at <b>2.8× over TCP</b> on 32 VMs with Falcon; Ansys Fluent <b>4.1× vs C2D</b>; OpenFOAM <b>5.2× vs C2D with 122% superlinear efficiency</b>.' },
-          ] :
-          phase === 'md3' ? [
-            { body: 'Tightly-coupled simulation highlights these unique Google features:\n\n<ul style="margin: 8px 0; padding-left: 18px; list-style-type: none;"><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://docs.cloud.google.com/cluster-director/docs/orchestration" target="_blank"><b>Topology-aware Slurm via Cluster Director</b></a> — <a href="https://docs.cloud.google.com/ai-hypercomputer/docs/networking-overview" target="_blank">AWS and Azure do not expose the hierarchy to the scheduler — placement is random</a>, vs. Cluster Director can colocate on the same rack.</li><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://docs.cloud.google.com/kubernetes-engine/docs/how-to/machine-learning/training/multi-tier-checkpointing" target="_blank">Multi-Tier Checkpointing</a> — writes to local RAM disk, replicates to peer nodes, async-uploads to Cloud Storage. When a long-running job restarts, it pulls from the nearest tier: local SSD first, peer node next, GCS last.</li><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://docs.cloud.google.com/ai-hypercomputer/docs/workloads/enable-node-health-prediction" target="_blank">Node Health Prediction</a> — predicts which nodes will degrade in the next 5 hours based on metadata, heat, and packet integrity, and drains them before disruptive symptoms surface. AWS SageMaker notifies after the fact.</li><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://cloud.google.com/blog/products/networking/introducing-virgo-megascale-data-center-fabric" target="_blank">Optical Circuit Switching (Palomar)</a> — when a chip fails mid-job, OCS physically reroutes the topology around the failed chip without restarting. Anthropic uses this to survive daily failures across 1 million chips.</li><li style="margin-bottom: 0; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://cloud.google.com/blog/products/ai-machine-learning/goodput-metric-as-measure-of-ml-productivity" target="_blank">Goodput</a> — paid compute hours that were actually productive. Google publishes this as a service-level indicator, and Cluster Director optimizes for it.</li></ul>' },
+            { body: 'Every research institution runs hundreds of software titles across its clusters. We sort them into three workload shapes, ordered from quickest cloud win to deepest HPC:\n\n- **Independent GPU Jobs**\n- **Data-Anchored Burst**\n- **Tightly-Coupled Simulation**' },
           ] :
           phase === 'pd1' ? [
-            { body: 'Single-node, single-GPU jobs that fan out embarrassingly parallel — the live demo runs this shape: AlphaFold, ESMFold, and Boltz-2, each on a single GPU or TPU.\n\n<ul style="margin: 8px 0; padding-left: 18px; list-style-type: none;"><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://docs.cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/hyperdisk-ml" target="_blank"><b>Hyperdisk ML</b></a> serves weights from one volume to <b>2,500 instances at 1.2 TiB/s</b>.</li><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://cloud.google.com/kubernetes-engine/docs/concepts/fast-starting-nodes" target="_blank"><b>BoltVMs</b></a> cut H100 cold-start from <b>15 minutes to 2</b>.</li><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://docs.cloud.google.com/kubernetes-engine/docs/how-to/image-streaming" target="_blank"><b>Image Streaming</b></a> starts a workload in seconds even on a 60 GB container.</li><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://docs.cloud.google.com/kubernetes-engine/docs/how-to/pod-snapshots" target="_blank"><b>Pod Snapshots</b></a> restore a 70B model <b>80% faster</b> than a cold AWS EKS/AKS pod.</li><li style="margin-bottom: 0; padding-left: 12px; border-left: 2px solid #dadce0;">A single <a href="https://cloud.google.com/blog/products/containers-kubernetes/whats-new-in-gke-at-next26" target="_blank"><b>GKE</b></a> control plane manages <b>a million chips</b> across 256,000 nodes.</li></ul>' },
-          ] :
-          phase === 'pd2' ? [
-            { body: 'The background sbatch demo follows the Independent GPU Jobs pattern, dispatching across consumption models:\n\n<ul style="margin: 8px 0; padding-left: 18px; list-style-type: none;"><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://cloud.google.com/compute/docs/instances/committed-use-discounts-overview" target="_blank">3-Year CUD + Zonal Reservation</a> — Lowest cost tier — competitive with on-prem $/GPU-hr. Locks in pricing for the full term; the reservation guarantees the hardware is there.</li><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://docs.cloud.google.com/kubernetes-engine/docs/concepts/dws" target="_blank">DWS Flex Start</a> — <b>guaranteed GPU or TPU capacity for up to 7 days per request</b>, with no reservation contract or minimum commitment. AWS Capacity Blocks require fixed-duration commitment and rigid sizing. AWS also <a href="https://www.theregister.com/off-prem/2026/01/05/aws-raises-gpu-prices-15-on-a-saturday/2652706" target="_blank">raised H200 prices 15%</a> recently.</li><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://docs.cloud.google.com/compute/docs/instances/future-reservations-calendar-mode-overview" target="_blank">Calendar Mode</a> — pick a start date and lock in guaranteed capacity for <b>up to 90 days</b>. Useful for runs planned against grant milestones.</li></ul>\nGoogle\'s <a href="https://cloud.google.com/blog/products/containers-kubernetes/whats-new-in-gke-at-next26" target="_blank">GKE hypercluster</a> <b>manages 1 million chips across 256,000 nodes spanning multiple regions under a single control plane</b>. AWS announced EKS at 100,000 nodes in July 2025.\n\n<a href="https://docs.cloud.google.com/kubernetes-engine/docs/concepts/about-compute-classes" target="_blank">Custom Compute Classes</a> act as the routing policy engine across all three workload shapes — Independent GPU Jobs fan across TPU+GPU, Data-Anchored Burst stages from the shared multi-region bucket, and Tightly-Coupled Simulation heads to compute-optimized HPC VMs with RDMA — without the researcher choosing the backend.' },
+            { body: 'Single-node, single-GPU jobs that fan out embarrassingly parallel — the live demo runs this shape: AlphaFold, ESMFold, and Boltz-2, each on a single GPU or TPU.\n\n- [**Hyperdisk ML**](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/hyperdisk-ml) serves weights from one volume to **2,500 instances at 1.2 TiB/s**.\n- [**BoltVMs**](https://cloud.google.com/kubernetes-engine/docs/concepts/fast-starting-nodes) cut H100 cold-start from **15 minutes to 2**.\n- [**Image Streaming**](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/image-streaming) starts a workload in seconds even on a 60 GB container.\n- [**Pod Snapshots**](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/pod-snapshots) restore a 70B model **80% faster** than a cold AWS EKS/AKS pod.\n- A single [**GKE**](https://cloud.google.com/blog/products/containers-kubernetes/whats-new-in-gke-at-next26) control plane manages **a million chips** across 256,000 nodes.' },
           ] :
           phase === 'img' ? [
-            { body: 'Not every model needs a full GPU node. <a href="https://docs.cloud.google.com/compute/docs/accelerator-optimized-machines#g4-series" target="_blank">Fractional GPUs</a> carve up an NVIDIA RTX PRO 6000 Blackwell into <b>1/8, 1/4, or 1/2 slices via vGPU</b>.\n\n<a href="https://cloud.google.com/run/docs/configuring/services/gpu" target="_blank">Serverless Cloud Run with GPUs</a> serves a fine-tuned model as a managed endpoint. <b>L4 (24 GB) or RTX PRO 6000 Blackwell (96 GB), 5-second cold start, scale-to-zero, per-second billing</b>. AWS Lambda has no GPU support. AWS App Runner has no GPU support. <a href="https://learn.microsoft.com/en-us/azure/container-apps/gpu-serverless-overview" target="_blank">Azure Container Apps Serverless GPU</a> caps at A100 80 GB.' },
+            { body: 'Not every model needs a full GPU node. [Fractional GPUs](https://docs.cloud.google.com/compute/docs/accelerator-optimized-machines#g4-series) carve up an NVIDIA RTX PRO 6000 Blackwell into **1/8, 1/4, or 1/2 slices via vGPU**.\n\n[Serverless Cloud Run with GPUs](https://cloud.google.com/run/docs/configuring/services/gpu) serves a fine-tuned model as a managed endpoint. **L4 (24 GB) or RTX PRO 6000 Blackwell (96 GB), 5-second cold start, scale-to-zero, per-second billing**. AWS Lambda has no GPU support. AWS App Runner has no GPU support. [Azure Container Apps Serverless GPU](https://learn.microsoft.com/en-us/azure/container-apps/gpu-serverless-overview) caps at A100 80 GB.' },
+          ] :
+          phase === 'catalog2' ? [
+            { body: 'Input datasets are large — hundreds of GB per session — but static per experiment, which makes this an ideal burst profile.\n\nOnly Google has multi-region buckets: compute nodes in every burst region mount the same `/data/` paths via [Cloud Storage FUSE](https://cloud.google.com/storage/docs/cloud-storage-fuse/overview) — one shared namespace everywhere, read anywhere and write results back.' },
+          ] :
+          phase === 'catalog4' ? [
+            { body: '**AWS S3** and **Azure Blob** have no multi-region buckets — and no equivalent to [Rapid Cache](https://docs.cloud.google.com/storage/docs/rapid/rapid-cache) or [Rapid Bucket](https://docs.cloud.google.com/storage/docs/rapid/rapid-bucket) at any tier. Our storage is uniquely suited in the market for AI infrastructure workloads.' },
+          ] :
+          phase === 'md1' ? [
+            { body: 'Tightly-coupled MPI simulation — molecular dynamics, CFD, and finite-element multiphysics. Multi-node, latency-sensitive, anchored in one region.\n\nThe hot scratch tier is [Managed Lustre](https://docs.cloud.google.com/managed-lustre/docs/overview) with full POSIX at **10 TB/s** — 5 to 20× faster than AWS FSx for Lustre or Azure Managed Lustre. And Google keeps these runs alive:\n\n- [**Cluster Director**](https://docs.cloud.google.com/cluster-director/docs/orchestration) — topology-aware Slurm that colocates ranks on the same rack.\n- [**Node Health Prediction**](https://docs.cloud.google.com/ai-hypercomputer/docs/workloads/enable-node-health-prediction) — drains a degrading node up to 5 hours before it fails.\n- [**Optical Circuit Switching**](https://cloud.google.com/blog/products/networking/introducing-virgo-megascale-data-center-fabric) — reroutes around a dead chip mid-job, no restart.' },
           ] :
           phase === 'tpu1' ? [
-            { body: 'About 90% of <a href="https://cloud.google.com/ai-infrastructure" target="_blank">gen-AI unicorns run on Google Cloud</a> — and organizations that run AI at scale use TPU:\n\n<ul style="margin: 8px 0; padding-left: 18px; list-style-type: none;"><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://www.anthropic.com/news/expanding-our-use-of-google-cloud-tpus-and-services" target="_blank"><b>Anthropic</b></a> — up to 1 million TPU chips for Claude.</li><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://www.networkworld.com/article/4015386/openai-tests-google-tpus-amid-rising-inference-cost-concerns.html" target="_blank"><b>OpenAI</b></a> — production ChatGPT inference on TPU, ~20–40% cheaper than equivalent GPU inference.</li><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://machinelearning.apple.com/research/introducing-apple-foundation-models" target="_blank"><b>Apple</b></a> — trained Apple Foundation Models on 8,192 TPUv4 chips at 52% MFU.</li><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://siliconangle.com/2026/02/26/google-meta-reportedly-strike-new-multibillion-dollar-ai-chip-deal/" target="_blank"><b>Meta</b></a> — multi-billion-dollar TPU lease (Feb 2026) for Llama training.</li><li style="margin-bottom: 0; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://cloud.google.com/customers/recursion" target="_blank"><b>Recursion</b></a> — drug discovery on TPU at scale.</li></ul>\nThe economics are structural: TPU TCO is <b>30–41% below</b> NVIDIA GB200/GB300 (<a href="https://newsletter.semianalysis.com/p/tpuv7-google-takes-a-swing-at-the" target="_blank">SemiAnalysis</a>), at higher utilization (40% vs 30% MFU), on <b>42% less power</b> per rack.' },
-          ] :
-          phase === 'tpu2' ? [
-            { body: 'TPU TCO per hour is <b>30% lower than NVIDIA GB200 and 41% lower than GB300</b>, per <a href="https://newsletter.semianalysis.com/p/tpuv7-google-takes-a-swing-at-the" target="_blank">SemiAnalysis</a>. Realized model FLOPS utilization is <b>40% on TPU versus 30% on GPU — 52% lower cost per effective petaFLOP</b> (Anthropic\'s <a href="https://www.anthropic.com/news/claude-opus-4-5" target="_blank">67% price cut on Claude Opus 4.5</a> is a direct consequence of running on TPU).\n\nPower matters too. A TPU v7 rack draws <b>70 kW versus 120 kW for an NVIDIA GB200 NVL72 rack</b> — 42% less power per rack. Institutions tracking sustainable computing increasingly treat per-petaFLOP power as a line item.' },
+            { body: 'About 90% of [gen-AI unicorns run on Google Cloud](https://cloud.google.com/ai-infrastructure) — and organizations that run AI at scale use TPU:\n\n- [**Anthropic**](https://www.anthropic.com/news/expanding-our-use-of-google-cloud-tpus-and-services) — up to 1 million TPU chips for Claude.\n- [**OpenAI**](https://www.networkworld.com/article/4015386/openai-tests-google-tpus-amid-rising-inference-cost-concerns.html) — production ChatGPT inference on TPU, ~20–40% cheaper than equivalent GPU inference.\n- [**Apple**](https://machinelearning.apple.com/research/introducing-apple-foundation-models) — trained Apple Foundation Models on 8,192 TPUv4 chips at 52% MFU.\n- [**Meta**](https://siliconangle.com/2026/02/26/google-meta-reportedly-strike-new-multibillion-dollar-ai-chip-deal/) — multi-billion-dollar TPU lease (Feb 2026) for Llama training.\n- [**Recursion**](https://cloud.google.com/customers/recursion) — drug discovery on TPU at scale.\n\nThe economics are structural: TPU TCO is **30–41% below** NVIDIA GB200/GB300 ([SemiAnalysis](https://newsletter.semianalysis.com/p/tpuv7-google-takes-a-swing-at-the)), at higher utilization (40% vs 30% MFU), on **42% less power** per rack.' },
           ] :
           phase === 'tpu3' ? [
-            { body: 'Researchers are familiar with PyTorch; historically TPU required JAX. <a href="https://developers.googleblog.com/torchtpu-running-pytorch-natively-on-tpus-at-google-scale/" target="_blank">TorchTPU</a> runs PyTorch natively on TPU, and runs 70% of Hugging Face models with zero code changes. In this demo, the diff between our <a href="https://github.com/WandLZhang/ai-infra-demo-proteins/blob/main/backends/esmfold-gpu/predict.py" target="_blank">GPU backend</a> and <a href="https://github.com/WandLZhang/ai-infra-demo-proteins/blob/main/backends/esmfold-tpu/predict.py" target="_blank">TPU backend</a> for ESMFold is just <b>five lines</b>:<pre style="background: #202124; border: 1px solid #3c4043; padding: 12px; margin: 10px 0; overflow-x: auto; font-size: 11px; line-height: 1.45; color: #e8eaed;"><code>import torch\n<span style="color: var(--accent-term);">import torch_xla                              # NEW</span>\n<span style="color: var(--accent-term);">torch_xla.experimental.eager_mode(True)       # NEW</span>\n<span style="color: var(--accent-term);">import torch_xla.core.xla_model as xm         # NEW</span>\n\n<span style="color: var(--accent-term);">device = xm.xla_device()                      # CHANGED (was "cuda")</span>\nmodel = EsmForProteinFolding.from_pretrained(_MODEL_ID).to(device)\nwith torch.no_grad():\n    output = model(**inputs)\n<span style="color: var(--accent-term);">xm.mark_step()                                # NEW</span></code></pre>' },
+            { body: 'Researchers are familiar with PyTorch; historically TPU required JAX. [TorchTPU](https://developers.googleblog.com/torchtpu-running-pytorch-natively-on-tpus-at-google-scale/) runs PyTorch natively on TPU, and runs 70% of Hugging Face models with zero code changes. In this demo, the diff between our [GPU backend](https://github.com/WandLZhang/ai-infra-demo-proteins/blob/main/backends/esmfold-gpu/predict.py) and [TPU backend](https://github.com/WandLZhang/ai-infra-demo-proteins/blob/main/backends/esmfold-tpu/predict.py) for ESMFold is just **five lines**:\n\n```python\nimport torch\nimport torch_xla                              # NEW\ntorch_xla.experimental.eager_mode(True)       # NEW\nimport torch_xla.core.xla_model as xm         # NEW\n\ndevice = xm.xla_device()                      # CHANGED (was "cuda")\nmodel = EsmForProteinFolding.from_pretrained(_MODEL_ID).to(device)\nwith torch.no_grad():\n    output = model(**inputs)\nxm.mark_step()                                # NEW\n```' },
           ] :
           phase === 'models1' ? [
-            { body: 'In the <a href="https://www.nature.com/nature-index/research-leaders/2026/institution/corporate/all/global" target="_blank">Nature Index 2026 corporate research rankings</a>, <b>Alphabet is #5 globally</b>, ahead of every other tech company. <b>Microsoft is #26. Amazon is #55.</b> Google publishes <b>300+ health publications a year, 15+ in JAMA, 50+ in Nature</b>.\n\n<b>Science model catalog:</b>\n\n<ul style="margin: 8px 0; padding-left: 18px; list-style-type: none;"><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://deepmind.google/technologies/alphafold/" target="_blank"><b>AlphaFold</b></a> — Nobel Prize in Chemistry 2024 (John Jumper). <a href="https://deepmind.google/blog/alphafold-five-years-of-impact/" target="_blank">Used by 3 million researchers across 190+ countries as of Q1 2026</a>, the most-cited tool in life-science AI history.</li><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://deepmind.google/science/alphagenome/" target="_blank"><b>AlphaGenome</b></a> — predicts 5,930 human genome tracks across diverse cell types and 11 output modalities. Cracks the 98% of non-coding DNA that no prior model could meaningfully interpret.</li><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://research.google/blog/accelerating-scientific-breakthroughs-with-an-ai-co-scientist/" target="_blank"><b>AI Co-Scientist</b></a> — proposed the same antimicrobial-resistance hypothesis Prof. José Penadés\' Imperial College lab had reached through a decade of bench work — in hours, not years, which Stanford\'s Gary Peltz, who used it to identify the cancer drug Vorinostat as a liver-fibrosis candidate, <a href="https://www.technologyreview.com/2026/05/22/1137813/google-i-o-showed-how-the-path-for-ai-science-is-shifting/" target="_blank">called <i>"consulting the oracle of Delphi"</i></a> (<a href="https://www.cell.com/cell/fulltext/S0092-8674(25)00973-0" target="_blank"><i>Cell</i>, Sep 2025</a>; <a href="https://advanced.onlinelibrary.wiley.com/doi/10.1002/advs.202508751" target="_blank"><i>Advanced Science</i>, Sep 2025</a>).</li><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://blog.google/innovation-and-ai/technology/research/gemini-for-science-io-2026/" target="_blank"><b>ERA (Empirical Research Assistance)</b></a> — beat the CDC\'s own COVID-19 hospitalization forecasting ensemble in head-to-head benchmarks (<a href="https://www.nature.com/articles/s41586-026-10658-6" target="_blank"><i>Nature</i>, May 2026</a>).</li><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://deepmind.google/blog/alphaevolve-a-gemini-powered-coding-agent-for-designing-advanced-algorithms/" target="_blank"><b>AlphaEvolve</b></a> — agentic research engine that generates and scores thousands of algorithm variations in parallel. Manufacturing companies are using it in production to accelerate supply-chain decisions across global networks.</li><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://deepmind.google/science/weathernext/" target="_blank"><b>WeatherNext</b></a> — highlighted in I/O keynote as providing advance landfall warning for Hurricane Melissa to Jamaica that likely saved lives.</li><li style="margin-bottom: 0; padding-left: 12px; border-left: 2px solid #dadce0;"><a href="https://github.com/google/deepvariant" target="_blank"><b>DeepVariant</b></a>, <a href="https://developers.google.com/health-ai-developer-foundations/txgemma/model-card" target="_blank"><b>TxGemma-9B</b></a>, <a href="https://developers.google.com/health-ai-developer-foundations/medsiglip/model-card" target="_blank"><b>MedSigLIP</b></a>, <a href="https://deepmind.google/blog/alphaearth-foundations-helps-map-our-planet-in-unprecedented-detail/" target="_blank"><b>AlphaEarth Foundations</b></a>, and many more — variant calling, therapeutic LLM, medical multimodal, environmental sensing.</li></ul>\n\nGoogle invented the substrate the whole industry runs on — the <a href="https://arxiv.org/abs/1706.03762" target="_blank">Transformer</a>, <a href="https://www.tensorflow.org/" target="_blank">TensorFlow</a>, <a href="https://kubernetes.io/" target="_blank">Kubernetes</a>, and <a href="https://jax.readthedocs.io/" target="_blank">JAX</a> — so you get both halves of the stack, the infrastructure and the science, from one place. And it\'s bought the way public research is funded: fixed-price <a href="https://cloud.google.com/edu/researchers" target="_blank">PSSA</a> with incentives through GPAR.' },
-          ] :
-          phase === 'models2' ? [
-            { body: 'James Manyika and Pushmeet Kohli launched an agentic platform aimed at automating the most labor-intensive phases of research, called <a href="https://blog.google/innovation-and-ai/technology/research/gemini-for-science-io-2026/" target="_blank">Gemini for Science</a>. Register at <a href="https://labs.google/science" target="_blank">labs.google/science</a>.\n\n<ul style="margin: 8px 0; padding-left: 18px; list-style-type: none;"><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><b>Hypothesis Generation</b> (built on Co-Scientist) — multi-agent <i>"idea tournament"</i> where hypotheses are generated, debated, and verified with clickable citations.</li><li style="margin-bottom: 10px; padding-left: 12px; border-left: 2px solid #dadce0;"><b>Computational Discovery</b> (built on AlphaEvolve + ERA) — parallel code-variant search for scientific simulation.</li><li style="margin-bottom: 0; padding-left: 12px; border-left: 2px solid #dadce0;"><b>Literature Insights</b> — agentic synthesis across the published corpus.</li></ul>\n<a href="https://github.com/google-deepmind/science-skills" target="_blank"><b>Science Skills</b></a> is a bundle that connects <a href="https://antigravity.google/" target="_blank"><b>Google Antigravity</b></a> agents to <b>30+ life-science databases</b>: UniProt, AlphaFold Database, AlphaGenome API, InterPro, and more. In Google\'s internal validation, a structural bioinformatics analysis on the <b>AK2 gene</b> that normally takes hours completed in <b>minutes</b>, surfacing new disease mechanism candidates. For your structural biologists, this collapses days of manual workflow into a single prompt.' },
-          ] :
-          phase === 'models3' ? [
-            { body: 'Academic medical precedents for AI infrastructure: <a href="https://cloud.google.com/customers/chop" target="_blank">CHOP</a> (Trillium TPUs for 1.6M pediatric patients), <a href="https://www.cmu.edu/news/stories/archives/2025/March/google-partnership" target="_blank">CMU</a>, <a href="https://www.purdue.edu/newsroom/2026/Q1/purdue-and-google-public-sector-partner-to-scale-ai-integration-and-accelerate-education-and-research-across-the-institution/" target="_blank">Purdue</a> (256-chip TPU pod with Slurm), SUNY (64 campuses), <a href="https://www.odu.edu/article/old-dominion-university-and-google-launch-a-first-of-its-kind-ai-incubator-for-higher" target="_blank">ODU</a>.\n\nGoogle invented the technological substrate underneath all of this: the <a href="https://arxiv.org/abs/1706.03762" target="_blank">Transformer</a>, <a href="https://www.tensorflow.org/" target="_blank">TensorFlow</a>, <a href="https://kubernetes.io/" target="_blank">Kubernetes</a>, <a href="https://jax.readthedocs.io/" target="_blank">JAX</a>. The infrastructure we walked through today — Slurm-burst, TPU, Hyperdisk ML, Falcon, Multi-Tier Checkpointing — exists because the science layer above demands it. Your institution gets both halves of the stack from a single vendor with the deepest scientific publication record in the industry.' },
-          ] :
-          phase === 'pse' ? [
-            { body: 'PSSA (Public Sector Subscription Agreement) provides fixed-price predictability for government and higher education. Unlike consumption-based billing, PSSA locks in pricing for a committed term with no usage surprises — a single fixed annual line item that maps to how institutional HPC is already funded, with no per-researcher metering.\n\n<a href="https://cloud.google.com/edu/researchers" target="_blank">GPAR (Google Public Sector Program for Accelerated Research)</a> is the research-side credit framing that complements PSSA. In production with SUNY, ODU, Purdue, and CMU.\n\nFor NIH-funded institutions, both sit under <a href="https://datascience.nih.gov/strides" target="_blank">STRIDES</a> — the NIH framework Google has been the <a href="https://www.hpcwire.com/2018/07/31/google-is-first-partner-in-nihs-strides-effort-to-speed-discovery-in-the-cloud/" target="_blank">first commercial cloud partner under since 2018</a>. Eight years of co-design with NIH on how cloud research procurement works for institutional budgets.' },
+            { body: 'In the [Nature Index 2026 corporate research rankings](https://www.nature.com/nature-index/research-leaders/2026/institution/corporate/all/global), **Alphabet is #5 globally**, ahead of every other tech company. **Microsoft is #26. Amazon is #55.** Google publishes **300+ health publications a year, 15+ in JAMA, 50+ in Nature**.\n\n**Science model catalog:**\n\n- [**AlphaFold**](https://deepmind.google/technologies/alphafold/) — Nobel Prize in Chemistry 2024 (John Jumper). [Used by 3 million researchers across 190+ countries as of Q1 2026](https://deepmind.google/blog/alphafold-five-years-of-impact/), the most-cited tool in life-science AI history.\n- [**AlphaGenome**](https://deepmind.google/science/alphagenome/) — predicts 5,930 human genome tracks across diverse cell types and 11 output modalities. Cracks the 98% of non-coding DNA that no prior model could meaningfully interpret.\n- [**AI Co-Scientist**](https://research.google/blog/accelerating-scientific-breakthroughs-with-an-ai-co-scientist/) — proposed the same antimicrobial-resistance hypothesis Prof. José Penadés\' Imperial College lab had reached through a decade of bench work — in hours, not years, which Stanford\'s Gary Peltz, who used it to identify the cancer drug Vorinostat as a liver-fibrosis candidate, [called *"consulting the oracle of Delphi"*](https://www.technologyreview.com/2026/05/22/1137813/google-i-o-showed-how-the-path-for-ai-science-is-shifting/) ([*Cell*, Sep 2025](https://www.cell.com/cell/fulltext/S0092-8674(25)00973-0); [*Advanced Science*, Sep 2025](https://advanced.onlinelibrary.wiley.com/doi/10.1002/advs.202508751)).\n- [**ERA (Empirical Research Assistance)**](https://blog.google/innovation-and-ai/technology/research/gemini-for-science-io-2026/) — beat the CDC\'s own COVID-19 hospitalization forecasting ensemble in head-to-head benchmarks ([*Nature*, May 2026](https://www.nature.com/articles/s41586-026-10658-6)).\n- [**AlphaEvolve**](https://deepmind.google/blog/alphaevolve-a-gemini-powered-coding-agent-for-designing-advanced-algorithms/) — agentic research engine that generates and scores thousands of algorithm variations in parallel. Manufacturing companies are using it in production to accelerate supply-chain decisions across global networks.\n- [**WeatherNext**](https://deepmind.google/science/weathernext/) — highlighted in I/O keynote as providing advance landfall warning for Hurricane Melissa to Jamaica that likely saved lives.\n- [**DeepVariant**](https://github.com/google/deepvariant), [**TxGemma-9B**](https://developers.google.com/health-ai-developer-foundations/txgemma/model-card), [**MedSigLIP**](https://developers.google.com/health-ai-developer-foundations/medsiglip/model-card), [**AlphaEarth Foundations**](https://deepmind.google/blog/alphaearth-foundations-helps-map-our-planet-in-unprecedented-detail/), and many more — variant calling, therapeutic LLM, medical multimodal, environmental sensing.\n\nGoogle invented the substrate the whole industry runs on — the [Transformer](https://arxiv.org/abs/1706.03762), [TensorFlow](https://www.tensorflow.org/), [Kubernetes](https://kubernetes.io/), and [JAX](https://jax.readthedocs.io/) — so you get both halves of the stack, the infrastructure and the science, from one place. And it\'s bought the way public research is funded: fixed-price [PSSA](https://cloud.google.com/edu/researchers) with incentives through GPAR.' },
           ] :
           [
             { body: 'Inference complete — results content TBD.' },

@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { theme } from '../config'
+import { formatEastern } from '../time'
+import { GCS_BUCKET, GCS_ORIGIN } from '../api'
+import { iapFetch } from '../iapSession'
 
-// Public-read bucket — all fetches anonymous.
-// Points at esmfold-tpu, the FASTEST lane (~25s), not af2-tpu. af2-tpu is last in the
-// serialized TPU chain and lands ~175s after the first lane finishes, so pointing here
+// Points at esmfold-tpu, the FASTEST lane (about 25s), not af2-tpu. af2-tpu is last in the
+// serialized TPU chain and lands about 175s after the first lane finishes, so pointing here
 // meant the viewer showed the PREVIOUS run's structure for the whole demo.
-const PDB_URL = 'https://storage.googleapis.com/wz-nih-demo-shared/job/esmfold-tpu.pdb'
-const PDB_METADATA_URL = 'https://storage.googleapis.com/storage/v1/b/wz-nih-demo-shared/o/job%2Fesmfold-tpu.pdb'
+const PDB_URL = `${GCS_ORIGIN}/${GCS_BUCKET}/job/esmfold-tpu.pdb`
+const PDB_METADATA_URL = `${GCS_ORIGIN}/storage/v1/b/${GCS_BUCKET}/o/job%2Fesmfold-tpu.pdb`
 
 // 30 seconds — picks up new ESMFold-TPU runs without user action, low load on GCS API.
 const POLL_INTERVAL_MS = 30_000
@@ -16,25 +18,6 @@ const POLL_INTERVAL_MS = 30_000
 // it later and the panel read STRUCTURE UNREACHABLE.
 const threeDmol = import('3dmol')
 threeDmol.catch(err => console.warn('ProteinViewer: 3dmol chunk failed to load at startup', err))
-
-// Render the GCS object's `updated` ISO-8601 timestamp in US Eastern as
-// "INFERRED 2026-06-01 14:32:18 EDT". The zone abbreviation comes from Intl, so it reads
-// EDT from March to November and EST the rest of the year. A hardcoded "EST" was an hour
-// off from the time it claimed for most of the year.
-function formatEastern(isoTs: string): string {
-  const d = new Date(isoTs)
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/New_York',
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit',
-    // h23, not hour12:false: the latter resolves to h24 in some engines and prints midnight as 24.
-    hourCycle: 'h23',
-    timeZoneName: 'short',
-  }).formatToParts(d)
-  const lookup: Record<string, string> = {}
-  for (const p of parts) lookup[p.type] = p.value
-  return `INFERRED ${lookup.year}-${lookup.month}-${lookup.day} ${lookup.hour}:${lookup.minute}:${lookup.second} ${lookup.timeZoneName}`
-}
 
 interface ProteinViewerProps {
   /**
@@ -99,7 +82,7 @@ export default function ProteinViewer({ visible }: ProteinViewerProps) {
 
     async function refreshIfNew() {
       try {
-        const metaResp = await fetch(PDB_METADATA_URL, { cache: 'no-store', signal: controller.signal })
+        const metaResp = await iapFetch(PDB_METADATA_URL, { cache: 'no-store', signal: controller.signal, timeoutMs: 8_000 })
         // 404 = esmfold-tpu.pdb doesn't exist in GCS yet. Could be: fresh setup
         // (no run has ever completed), or a run in flight that wiped the
         // file before the new ESMFold-TPU has produced output. Show a clear
@@ -117,7 +100,7 @@ export default function ProteinViewer({ visible }: ProteinViewerProps) {
           return
         }
 
-        const pdbResp = await fetch(PDB_URL, { cache: 'no-store', signal: controller.signal })
+        const pdbResp = await iapFetch(PDB_URL, { cache: 'no-store', signal: controller.signal, timeoutMs: 12_000 })
         if (!pdbResp.ok) return fail(`PDB fetch returned HTTP ${pdbResp.status}`)
         const pdbText = await pdbResp.text()
 
@@ -192,7 +175,7 @@ export default function ProteinViewer({ visible }: ProteinViewerProps) {
         position: 'fixed',
         top: 0,
         right: 0,
-        width: '20vw',
+        width: 'var(--results-w)',
         height: '100vh',
         zIndex: 20,                      // above SideLadder (z-index ~10), below info box (z-index 30)
         background: 'transparent',
@@ -216,7 +199,7 @@ export default function ProteinViewer({ visible }: ProteinViewerProps) {
           className="protein-viewer-ts"
           style={{
             position: 'absolute',
-            top: 10,
+            top: 80,                      // below the (i) button and its focus ring, over the column's top right corner
             left: 0,
             right: 0,
             textAlign: 'center',

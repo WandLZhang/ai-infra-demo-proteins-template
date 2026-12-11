@@ -1,24 +1,44 @@
 import type { BackendId, LaneStatus } from './types'
+import { iapFetch, IAP_RELOAD_MESSAGE } from './iapSession'
 
-const STATE_SERVER = (import.meta as any).env?.VITE_STATE_SERVER || 'http://localhost:8080'
-const GCS_BUCKET = 'wz-nih-demo-shared'
-const GCS_BASE = `https://storage.googleapis.com/${GCS_BUCKET}`
+const rawStateServer = (import.meta as any).env?.VITE_STATE_SERVER as string | undefined
+export const STATE_SERVER = rawStateServer !== undefined
+  ? rawStateServer.replace(/\/+$/, '')
+  : 'http://localhost:8080'
+
+const rawGcsOrigin = (import.meta as any).env?.VITE_GCS_ORIGIN as string | undefined
+export const GCS_ORIGIN = (rawGcsOrigin !== undefined && rawGcsOrigin !== ''
+  ? rawGcsOrigin
+  : 'https://storage.googleapis.com').replace(/\/+$/, '')
+
+export const GCS_BUCKET = 'wz-nih-demo-shared'
+const GCS_BASE = `${GCS_ORIGIN}/${GCS_BUCKET}`
 
 export async function submitRun(proteinId: string): Promise<{ already_running: boolean }> {
-  const resp = await fetch(`${STATE_SERVER}/api/submit`, {
+  const payload = { protein_id: proteinId }
+  console.info('submitRun request:', { url: `${STATE_SERVER}/api/submit`, payload })
+  const resp = await iapFetch(`${STATE_SERVER}/api/submit`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ protein_id: proteinId }),
+    body: JSON.stringify(payload),
+    timeoutMs: 20_000,
+    userInitiated: true,
   })
+  if (resp.status === 401) throw new Error(IAP_RELOAD_MESSAGE)
+  if (resp.status === 502) {
+    throw new Error("Backend error (HTTP 502) from state server. Don't reload; check Cloud Run logs.")
+  }
   if (!resp.ok) throw new Error(`Submit failed: HTTP ${resp.status}`)
-  return resp.json()
+  const data = await resp.json()
+  console.info('submitRun response:', { status: resp.status, data })
+  return data
 }
 
 // Cloud Run scales the state server to zero after about 15 idle minutes, and booting an instance
 // added 2.9 s to the first submit on 2026-10-02. The page calls this on load and every few minutes
 // while it waits for Enter, so the submit reaches a warm instance.
 export async function wakeStateServer(): Promise<void> {
-  const resp = await fetch(`${STATE_SERVER}/api/health`, { cache: 'no-store', signal: AbortSignal.timeout(15000) })
+  const resp = await iapFetch(`${STATE_SERVER}/api/health`, { cache: 'no-store', timeoutMs: 15_000 })
   if (!resp.ok) throw new Error(`State server health: HTTP ${resp.status}`)
 }
 
@@ -61,13 +81,27 @@ export interface SlurmEvent {
   _name?: string
 }
 
+/** The shared backend's current job/manifest.json: which protein, and when the run started. */
+export async function getManifest(): Promise<{ protein_id?: string, submitted_at?: string } | null> {
+  try {
+    return await fetchGcsJson('job/manifest.json')
+  } catch {
+    return null
+  }
+}
+
+/** submitted_at of the shared backend's current job/manifest.json. */
+export async function getManifestSubmittedAt(): Promise<string | null> {
+  return (await getManifest())?.submitted_at ?? null
+}
+
 const ALL_BACKENDS: BackendId[] = [
   'af2-tpu', 'af2-gpu', 'esmfold-tpu', 'esmfold-gpu', 'boltz2-tpu', 'boltz2-gpu',
 ]
 
 async function fetchGcsJson(path: string): Promise<any | null> {
-  // A timeout so one hung request can't stall the one-at-a-time poll loop.
-  const resp = await fetch(`${GCS_BASE}/${path}?t=${Date.now()}`, { cache: 'no-store', signal: AbortSignal.timeout(8000) })
+  // Per-attempt timeout so one hung request can't stall the one-at-a-time poll loop.
+  const resp = await iapFetch(`${GCS_BASE}/${path}?t=${Date.now()}`, { cache: 'no-store', timeoutMs: 8_000 })
   if (!resp.ok) return null
   return resp.json()
 }
@@ -102,9 +136,9 @@ export async function pollStatus(): Promise<JobStatus> {
 
 // Names of the event objects currently in the run log, sorted, slurmctld events excluded.
 export async function listEventNames(): Promise<string[]> {
-  const listResp = await fetch(
-    `https://storage.googleapis.com/storage/v1/b/${GCS_BUCKET}/o?prefix=job/log/&delimiter=/&t=${Date.now()}`,
-    { cache: 'no-store', signal: AbortSignal.timeout(8000) }
+  const listResp = await iapFetch(
+    `${GCS_ORIGIN}/storage/v1/b/${GCS_BUCKET}/o?prefix=job/log/&delimiter=/&t=${Date.now()}`,
+    { cache: 'no-store', timeoutMs: 8_000 }
   )
   if (!listResp.ok) return []
   const listData = await listResp.json()
@@ -149,7 +183,7 @@ export function blobToLaneStatus(blob: LaneStatusBlob, backendId: BackendId): Pa
       pdb: '',
       plddt_mean: 0,
       solve_time_ms: blob.result.solve_time_ms,
-      device_kind: blob.result.silicon === 'tpu' ? 'TPU v6e' : 'NVIDIA A100',
+      device_kind: blob.result.silicon === 'tpu' ? 'TPU v6e' : 'GPU',
       num_devices: 1,
       seq_len: blob.result.seq_len,
       model: blob.result.model,

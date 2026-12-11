@@ -2,16 +2,18 @@ import { defineConfig } from '@playwright/test'
 
 export default defineConfig({
   testDir: './tests',
-  timeout: 240_000,
+  timeout: 120_000,
   use: {
-    baseURL: process.env.FRONTEND_URL || 'http://localhost:5174',
-    viewport: { width: 1920, height: 1080 },
-    screenshot: 'on',
+    baseURL: process.env.FRONTEND_URL || 'http://127.0.0.1:4173',
+    viewport: { width: 1600, height: 900 },
+    screenshot: 'only-on-failure',
   },
-  webServer: {
-    command: 'npx vite --port 5174 --host 0.0.0.0',
-    port: 5174,
-    reuseExistingServer: true,
-    timeout: 30_000,
-  },
+  webServer: process.env.FRONTEND_URL
+    ? undefined
+    : {
+        command: 'PORT=4173 node server.mjs',
+        port: 4173,
+        reuseExistingServer: true,
+        timeout: 30_000,
+      },
 })
